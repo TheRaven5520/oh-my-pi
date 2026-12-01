@@ -315,6 +315,7 @@ export class Composer implements TerminalFrameProvider, NativeSurfaceProvider {
 	#transientChromeFloor: number | undefined;
 	#anchorAfterInlineRetirement = false;
 	#browsing = false;
+	#browseHistoryChanged = false;
 	#browseAnchor: TranscriptWindowAnchor | undefined;
 	#browseTranscript: TranscriptContainer | undefined;
 	#browseDelta = 0;
@@ -490,7 +491,7 @@ export class Composer implements TerminalFrameProvider, NativeSurfaceProvider {
 			return { viewport: this.#renderRoots(roots, width).slice(-rows) };
 		}
 		const transcript = roots[transcriptIndex] as TranscriptContainer;
-		if (this.#browsing && this.#browseTranscript !== transcript) this.#leaveBrowse();
+		if (this.#browsing && this.#browseTranscript !== transcript) this.#leaveBrowse(true);
 		const preRoots = this.#renderRoots(roots.slice(0, transcriptIndex), width);
 		const afterRoots = roots.slice(transcriptIndex + 1);
 		const after: string[] = [];
@@ -612,15 +613,14 @@ export class Composer implements TerminalFrameProvider, NativeSurfaceProvider {
 		return { history, viewport: mutable };
 	}
 
-	#leaveBrowse(): void {
+	#leaveBrowse(replaced = false): void {
 		this.#browsing = false;
 		this.#browseAnchor = undefined;
 		this.#browseDelta = 0;
 		this.#browseTranscript = undefined;
-		// Browsing borrows physical rows that belonged to retired history.
-		// Restore that history once on return to the live tail, not per wheel
-		// or keystroke. The writer synchronizes the replay and final frame.
-		this.ui.resetDisplay();
+		const rebuild = replaced || this.#browseHistoryChanged || !this.ui.canRestoreBorrowedViewport();
+		this.#browseHistoryChanged = false;
+		if (rebuild) this.ui.resetDisplay();
 	}
 
 	#renderBrowseFrame(
@@ -854,8 +854,10 @@ export class Composer implements TerminalFrameProvider, NativeSurfaceProvider {
 		);
 		if (!retained || blockToolId(owner, blockAgentIds(owner)) === undefined) return false;
 		if (!(owner as ClickBlock).toggleClickExpansion?.()) return false;
-		if (this.#browsing) this.ui.requestRender();
-		else this.ui.resetDisplay();
+		if (this.#browsing) {
+			this.#browseHistoryChanged = true;
+			this.ui.requestRender();
+		} else this.ui.resetDisplay();
 		return true;
 	}
 
@@ -872,6 +874,7 @@ export class Composer implements TerminalFrameProvider, NativeSurfaceProvider {
 		const entry = this.#toolClickTargets.get(id);
 		if (entry === undefined || !entry.target.toggleClickExpansion()) return false;
 		if (this.#browsing) {
+			this.#browseHistoryChanged = true;
 			this.ui.requestRender();
 			return true;
 		}
@@ -953,8 +956,7 @@ export class Composer implements TerminalFrameProvider, NativeSurfaceProvider {
 		const wasBrowsing = this.#browsing;
 		if (wasBrowsing) this.#leaveBrowse();
 		this.#historyFlush = true;
-		// A borrowed browsing viewport must restore the original ledger before
-		// flush appends its remaining tail. Ordinary shutdown needs no replay.
+		// Leaving an invalidated browse window may have requested a real replay.
 		if (wasBrowsing) return;
 		// A pending replay would re-render and re-stream the entire committed
 		// ledger during shutdown; the terminal already holds that history, so

@@ -144,6 +144,52 @@ it("moves only the transcript by the wheel distance while the empty composer sta
 	}
 });
 
+it("returns from a wheel scroll without replaying history or losing rows received while browsing", async () => {
+	const h = await setup();
+	const live = await setup();
+	try {
+		const ledger = Array.from({ length: 360 }, (_, index) => `Ledger row ${index}`).join("\n");
+		for (const rig of [h, live]) {
+			rig.transcript.addChild(new Text(ledger, 0, 0));
+			rig.transcript.addChild(new Text("Live tail", 0, 0));
+			rig.composer.ui.requestRender();
+			await rig.scheduler.settle(rig.terminal);
+		}
+		// The browse window must borrow some visible *retired* rows, not just
+		// replace a full-height mutable viewport. They must not be pushed twice.
+		expect(h.composer.ui.getMutableViewport().top).toBeGreaterThan(0);
+		const before = h.terminal.getScrollBuffer();
+		expect(before.some(row => row.includes("Ledger row 0"))).toBe(true);
+		await h.wheel("up");
+		expect(h.composer.isViewportBrowsing()).toBe(true);
+		const writes: string[] = [];
+		const write = h.terminal.write.bind(h.terminal);
+		h.terminal.write = data => {
+			writes.push(data);
+			write(data);
+		};
+		await h.wheel("down");
+		const repaint = writes.join("");
+		expect(Buffer.byteLength(repaint)).toBeLessThan(h.terminal.rows * 256);
+		expect(repaint).not.toContain("\x1b[3J");
+		expect(h.terminal.getScrollBuffer()).toEqual(before);
+
+		await h.wheel("up");
+		for (const rig of [h, live]) {
+			rig.transcript.addChild(new Text("Arrived while browsing\nSecond new row", 0, 0));
+			rig.composer.ui.requestRender();
+			await rig.scheduler.settle(rig.terminal);
+		}
+		await h.wheel("down", 3);
+		expect(h.composer.isViewportBrowsing()).toBe(false);
+		expect(h.view().join("\n")).toContain("Second new row");
+		expect(h.terminal.getScrollBuffer()).toEqual(live.terminal.getScrollBuffer());
+	} finally {
+		h.composer.stop();
+		live.composer.stop();
+	}
+});
+
 it("keeps the same historical message and draft through a height resize", async () => {
 	const { terminal, scheduler, composer, view, wheel } = await setup("kept draft");
 	try {

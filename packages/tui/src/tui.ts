@@ -196,6 +196,8 @@ export interface TerminalFrameProvider {
 	acknowledgeHistory(id: number): void;
 	/** Scroll the app-owned viewport by signed rows; true when its view changed. */
 	scrollViewport?(delta: number): boolean;
+	/** True while the provider borrows the physical screen for its scroll window. */
+	isViewportBrowsing?(): boolean;
 	/** Full semantic viewport used only on the transient resize buffer. */
 	renderResizeFrame?(viewport: ViewportSize): readonly string[];
 	/** Re-offer finalized history after a display reset or resize replay. */
@@ -819,6 +821,10 @@ export class TUI extends Container {
 	// `#screenHistory[length - depth]`. Emptied when the grid can have rewrapped
 	// them (width change) and rebuilt by every destructive replay.
 	#screenHistory: (object | undefined)[] = [];
+	// Browsing overwrites the screen in place, not native scrollback. Keep at
+	// most a screen of accepted row text to restore the borrowed history prefix.
+	#historyTail: string[] = [];
+	#browseOrigin?: { top: number; geometry: number; epoch: number };
 	#historyLimit = SCREEN_HISTORY_MIN_ROWS;
 	#historyEpoch = 0;
 	#historyOffset = 0;
@@ -1380,6 +1386,17 @@ export class TUI extends Container {
 		return { top: this.#providerViewportTop - pad, length: this.#providerWindow.length + pad };
 	}
 
+	/** A resize or destructive reset invalidates the borrowed normal-screen rows. */
+	canRestoreBorrowedViewport(): boolean {
+		const origin = this.#browseOrigin;
+		return (
+			!origin ||
+			(origin.geometry === this.#geometryEpoch &&
+				origin.epoch === this.#historyEpoch &&
+				origin.top <= this.#historyTail.length)
+		);
+	}
+
 	/**
 	 * Owner tag (see {@link HistoryBatch.owners}) of the accepted history row
 	 * shown at physical `screenRow` above the mutable viewport, so a click on
@@ -1553,7 +1570,10 @@ export class TUI extends Container {
 			release();
 			return undefined;
 		}
-		const owners = this.#screenHistory.slice();
+		const owners = this.#screenHistory.slice(
+			0,
+			Math.max(0, this.#screenHistory.length - (this.#browseOrigin?.top ?? 0)),
+		);
 		const screenTop = owners.length - this.#providerViewportTop;
 		const viewport = this.getMutableViewport();
 		for (let row = this.#providerViewportTop; row < rows; row++) {
@@ -2652,7 +2672,10 @@ export class TUI extends Container {
 				viewport = Array.from(plan.viewport);
 				if (viewport.length > height) viewport = viewport.slice(0, height);
 			} while (this.#imageBudget.endPass());
-			if (plan.history === undefined) return;
+			if (plan.history === undefined) {
+				if (this.#browseOrigin) this.#emitPlanFrame(width, height, viewport, undefined, provider, true);
+				return;
+			}
 			const acceptedBefore = this.#acceptedHistoryBatchId;
 			this.#emitPlanFrame(width, height, viewport, plan.history, provider, true);
 			if (plan.history.id > acceptedBefore && this.#acceptedHistoryBatchId === acceptedBefore) {
@@ -3625,6 +3648,37 @@ export class TUI extends Container {
 				return owner && provider?.isHistoryTool?.(owner) ? toolLinks.decorate(line, owner) : line;
 			});
 		}
+		const acceptedRows = historyRows;
+		let restorePrefix = "";
+		if (provider?.isViewportBrowsing?.()) {
+			if (!this.#browseOrigin) {
+				const top = this.#providerViewportTop;
+				this.#browseOrigin = { top, geometry: this.#geometryEpoch, epoch: this.#historyEpoch };
+				if (top > 0) {
+					// Start at row zero: painting a full-height window from the live
+					// anchor would push the borrowed rows into scrollback just to browse.
+					this.#providerViewportTop = 0;
+					this.#providerWindow = [];
+					this.#providerPreparedRows = [];
+				}
+			}
+		} else if (this.#browseOrigin) {
+			const { top } = this.#browseOrigin;
+			if (top > 0 && !this.#clearScrollbackOnNextRender && this.canRestoreBorrowedViewport()) {
+				const prefix = this.#prepareLinesArray(this.#historyTail.slice(-top), width, this.#providerPreparedRows);
+				for (let i = 0; i < top; i++) {
+					if (
+						this.#rowNeedsRewrite(this.#providerWindow, this.#providerPreparedRows, prefix.lines, prefix.rows, i)
+					) {
+						restorePrefix += `\x1b[${i + 1};1H${this.#lineRewriteSequence(prefix.rows[i]!, width, i, -1, -1, this.#osc66SpacerGlyphWidth(prefix.lines, i))}`;
+					}
+				}
+				this.#providerViewportTop = top;
+				this.#providerWindow = this.#providerWindow.slice(top);
+				this.#providerPreparedRows = this.#providerPreparedRows.slice(top);
+			}
+			this.#browseOrigin = undefined;
+		}
 		let replayViewportRows = 0;
 		let replayPrependedBlanks = 0;
 		if (history?.kind === "replay") {
@@ -3663,6 +3717,7 @@ export class TUI extends Container {
 			// Erased, or rewrapped by the terminal at the new width: either way the
 			// rows above the viewport no longer line up with what was written.
 			this.#screenHistory = [];
+			this.#historyTail = [];
 			this.#historyOffset = 0;
 			this.#historyEpoch++;
 		}
@@ -3675,6 +3730,7 @@ export class TUI extends Container {
 		const newTop = Math.max(0, Math.min(startTop + historyRows.length, height - rows));
 		const pendingAltExit = this.#pendingAltExit;
 		const outputChanged =
+			restorePrefix !== "" ||
 			history !== undefined ||
 			destructiveReset ||
 			prepared.lines.length !== this.#providerWindow.length ||
@@ -3738,6 +3794,7 @@ export class TUI extends Container {
 		if (destructiveReset) buffer += `${LINE_TERMINATOR}\x1b[H\x1b[2J\x1b[3J`;
 		for (const sequence of this.#imageBudget.takeTransmits()) append(sequence);
 		for (const sequence of this.#imageBudget.takeVirtualPlacements()) append(sequence);
+		buffer += restorePrefix;
 		const diffable =
 			geometryStable &&
 			historyRows.length === 0 &&
@@ -3818,6 +3875,11 @@ export class TUI extends Container {
 		const mutableTop = newTop + replayViewportRows;
 		if (history !== undefined) {
 			this.#recordScreenHistory(history, height);
+			if (provider?.isViewportBrowsing && acceptedRows.length > 0) {
+				const keep = Math.max(0, height - acceptedRows.length);
+				this.#historyTail =
+					keep === 0 ? acceptedRows.slice(-height) : [...this.#historyTail.slice(-keep), ...acceptedRows];
+			}
 		}
 		const mutablePreparedLines = replayViewportRows > 0 ? prepared.lines.slice(replayViewportRows) : prepared.lines;
 		const mutablePreparedRows = replayViewportRows > 0 ? prepared.rows.slice(replayViewportRows) : prepared.rows;

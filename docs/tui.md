@@ -29,8 +29,10 @@ Inline decision panels remain visible.
 
 The transcript uses component-and-row anchors across retired and live blocks.
 Wheel and typing frames use the synchronized differential writer, not alternate
-screen swaps or history replay. Returning to the live tail restores native
-history once. Fullscreen overlays retain their own scrolling.
+screen swaps or history replay. Returning to the live tail restores only the
+screen rows borrowed for browsing and appends any new output. Resizes or edits
+to historical tool cards can still require a rebuild. Fullscreen overlays retain
+their own scrolling.
 
 Tmux requires the matching `natural-scroll.py` and wheel bindings from the
 personal dotfiles companion. A live socket lease enables direct wheel forwarding
