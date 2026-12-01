@@ -18,6 +18,8 @@ omp account list
 
 Open each printed URL in a browser on any machine. Sign in with your Claude Pro/Max or ChatGPT account and approve the request. Over SSH, the final localhost page may fail to load: copy the **entire final URL** from the address bar and paste it at the omp prompt. If the browser is on the omp host the callback can finish automatically. Omit `--name` to use the account email when available. Anthropic restricts subscription OAuth to its own apps.
 
+Inside a chat, use `/account add claude [label]` or `/account add chatgpt [label]`. Over SSH, paste the final redirect URL with `/login <url>`. `/account` (or `/account list`) lists your accounts; `/account remove <id|label>` removes one. Changes appear in `/model` without restarting.
+
 Choose a model labelled `via Shreyan` in `/model`, or use an explicit selector such as `/model account-claude-shreyan/claude-opus-5-5`. These logins are manual only, never role defaults or fallback credentials. They live in this profile's local SQLite credential store (`accounts.db`), separate from broker credentials; repeat sign-in on another host rather than copying tokens. To remove one, use `omp account remove account-claude-shreyan` (or a unique label).
 
 

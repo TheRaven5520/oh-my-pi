@@ -36,6 +36,15 @@ export function buildArgumentCompletions(subcommands: SubcommandDef[]): (prefix:
 	};
 }
 
+export function buildAccountArgumentCompletions(subcommands: SubcommandDef[]) {
+	const generic = buildArgumentCompletions(subcommands);
+	return (prefix: string) => {
+		if (!prefix.startsWith("add ")) return generic(prefix);
+		const matches = ["claude", "chatgpt"].filter(kind => kind.startsWith(prefix.slice(4).toLowerCase()));
+		return matches.length ? matches.map(kind => ({ value: `add ${kind} `, label: kind })) : null;
+	};
+}
+
 /**
  * Build getArgumentCompletions for `/effort <level>`. The static `subcommands`
  * list documents the full vocabulary for ACP clients, but the dropdown must

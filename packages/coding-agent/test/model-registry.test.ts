@@ -18,7 +18,7 @@ import { finalizeCustomModel } from "@oh-my-pi/pi-coding-agent/config/custom-mod
 import { applyModelPatch, mergeDiscoveredModel } from "@oh-my-pi/pi-coding-agent/config/model-patch";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { resolveCliModel, resolveRoleModel } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
-import { accountDbPath, withAccountStore } from "@oh-my-pi/pi-coding-agent/config/personal-accounts";
+import { accountDbPath, storeAccount } from "@oh-my-pi/pi-coding-agent/config/personal-accounts";
 import { roleCandidatePool } from "@oh-my-pi/pi-coding-agent/config/model-roles";
 import { resetSettingsForTest, Settings, settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
@@ -91,16 +91,11 @@ describe("ModelRegistry", () => {
 	});
 
 	test("personal subscription selectors are usable manually but absent from role candidates", async () => {
-		const provider = "account-claude-personal";
-		await withAccountStore(accountDbPath(tempDir), storage =>
-			storage.credentials.set(provider, {
-				type: "oauth",
-				accountLabel: "Personal",
-				access: "fixture-access",
-				refresh: "fixture-refresh",
-				expires: Date.now() + 3600_000,
-			}),
-		);
+		const provider = await storeAccount(accountDbPath(tempDir), "claude", "Personal", {
+			access: "fixture-access",
+			refresh: "fixture-refresh",
+			expires: Date.now() + 3600_000,
+		});
 		const scope = await Settings.loadReadOnly({ cwd: tempDir, agentDir: tempDir });
 		const registry = new ModelRegistry(authStorage, modelsJsonPath, { settings: scope });
 		await registry.hydrateCredentialScopedModelCaches();

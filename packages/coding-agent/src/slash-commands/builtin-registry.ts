@@ -3,6 +3,7 @@ import type { AutocompleteItem } from "@oh-my-pi/pi-tui";
 import { COLLAB_GUEST_ALLOWED_COMMANDS } from "../collab/guest";
 import { BUILTIN_COLLABORATION_SLASH_COMMANDS } from "./builtin-collaboration";
 import {
+	buildAccountArgumentCompletions,
 	buildArgumentCompletions,
 	buildDirectoryArgumentCompletions,
 	buildEffortArgumentCompletions,
@@ -87,6 +88,9 @@ function materializeTuiBuiltinSlashCommand(
 		// state so the dropdown never offers a value the handler would reject.
 		if (runtime && cmd.name === "mcp") {
 			materialized.getArgumentCompletions = buildMcpArgumentCompletions(subcommands, runtime);
+			materialized.getInlineHint = buildSubcommandInlineHint(subcommands);
+		} else if (cmd.name === "account") {
+			materialized.getArgumentCompletions = buildAccountArgumentCompletions(subcommands);
 			materialized.getInlineHint = buildSubcommandInlineHint(subcommands);
 		} else if (runtime && cmd.name === "effort") {
 			materialized.getArgumentCompletions = buildEffortArgumentCompletions(runtime);

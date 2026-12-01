@@ -17,6 +17,7 @@ import { sanitizeText } from "@oh-my-pi/pi-utils";
 import { handleMcpAcp } from "./helpers/mcp";
 import { markdownFenceFor } from "../utils/markdown-fence";
 import { commandConsumed, errorMessage, parseSubcommand, usage } from "./helpers/parse";
+import { handlePersonalAccount } from "./helpers/personal-account";
 import { matchSessionPinAccounts, toSessionPinAccounts } from "./helpers/session-pin";
 import {
 	launchStatsDashboard,
@@ -525,6 +526,22 @@ export const BUILTIN_SESSION_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
 		handleTui: (_command, runtime) => {
 			runtime.ctx.showTreeSelector();
 			clearSubmittedText(runtime);
+		},
+	},
+	{
+		name: "account",
+		icon: "signIn",
+		description: "Manage personal Claude and ChatGPT accounts",
+		allowArgs: true,
+		subcommands: [
+			{ name: "add", description: "Sign in to a personal account", usage: "claude|chatgpt [label]" },
+			{ name: "list", description: "List personal accounts" },
+			{ name: "remove", description: "Remove a personal account", usage: "<id|label>" },
+		],
+		handleTui: (command, runtime) => {
+			clearSubmittedText(runtime);
+			// Keep the composer available for /login <url> while OAuth is pending.
+			void handlePersonalAccount(command.args, runtime.ctx);
 		},
 	},
 	{
