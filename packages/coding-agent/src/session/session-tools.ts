@@ -35,6 +35,7 @@ import { ToolError } from "@oh-my-pi/pi-tui/tools/tool-errors";
 import { isMountableUnderXdev, listXdevTools, type XdevState, xdevDocsFor, xdevEntries } from "../tools/xdev";
 import { type EditMode } from "@oh-my-pi/pi-tui/tools/edit";
 import { resolveEditMode } from "../utils/edit-mode";
+import { resolveHarnessIdentity } from "../task/prompt-policy";
 import {
 	extractPermissionLocations,
 	getPermissionIntent,
@@ -818,7 +819,7 @@ export class SessionTools {
 		const activeModel = this.#host.model();
 		if (!activeModel) return undefined;
 		if (cfgIncludeModelInPrompt.get(this.#host.settings)) return formatModelString(activeModel);
-		return `delegation-bias:${resolveDelegationBias(activeModel)}`;
+		return `delegation-bias:${resolveDelegationBias(activeModel)}|harness:${resolveHarnessIdentity(activeModel)}`;
 	}
 
 	/** Rebuilds model-dependent tool prompts after a model change. */

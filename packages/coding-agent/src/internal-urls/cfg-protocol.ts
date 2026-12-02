@@ -327,7 +327,9 @@ export class CfgProtocolHandler implements ProtocolHandler {
 
 	/** Advertised only where writes can be approved; subagents and headless sessions never see `cfg://`. */
 	promptDoc(host: SchemeHost): string | undefined {
-		return host.settingsApproval ? cfgPromptDoc.trim() : undefined;
+		if (!host.settingsApproval) return undefined;
+		// Compile-only: the doc is static Markdown; only the harness name varies.
+		return prompt.compile(cfgPromptDoc.trim())({ antigravityIdentity: host.harnessIdentity === "antigravity" });
 	}
 
 	async resolve(url: InternalUrl, context?: ResolveContext): Promise<InternalResource> {

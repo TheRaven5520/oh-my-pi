@@ -1,6 +1,7 @@
 # Changelog
 
 ## [Unreleased]
+- Gemini models (SpriliCred `sprilicred-google` `gemini-4-*`, native `google`, `google/gemini-*` on OpenRouter-style providers) get Google Antigravity's public identity line in the system prompt instead of "You are omp's trusted coding assistant.", and the `cfg://` line says "harness settings" instead of "omp settings". Other models get the same prompt as before. Prompt text only: endpoint, SpriliCred key, headers, tool names and schemas are unchanged. Switching models to or from Gemini rebuilds the prompt even when `includeModelInPrompt` is off.
 - OMP stays on the selected model after errors or quota exhaustion. To switch, use `/model`; configured fallback chains are ignored.
 - `omp login sprilicred` matches SpriliCred release-140's installer: a default or a role of the person's own on Claude Fable 5.1 (withdrawn, refused by the server) moves to Claude Fable 5.2 with its level kept when the server lists it, and Fable 5.2 carries the low…max effort ladder when a listing names none.
 - Running sessions refresh discovery-backed model catalogs every five minutes and when `/model` opens, without delaying the cached picker. New models join selectors and scoped/open pickers without restarting; a removed model does not replace the session's current model.

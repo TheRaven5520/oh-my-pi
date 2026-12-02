@@ -20,6 +20,7 @@ import type { Skill } from "../extensibility/skills";
 import type { AgentRegistry } from "../registry/agent-registry";
 import type { LocalProtocolOptions } from "./local-protocol";
 import type { SessionEntry } from "../session/session-entries";
+import type { HarnessIdentity } from "../task/prompt-policy";
 import type { ToolSession } from "../tools";
 import type { CoordinationDetails } from "@oh-my-pi/pi-tui/tools/wait";
 import type { ProcReadDetails, ProcWriteDetails } from "@oh-my-pi/pi-tui/tools/proc-render";
@@ -156,6 +157,8 @@ export interface SchemeHost {
 	securityEnabled: boolean;
 	/** The user approves `cfg://` writes for this session (top-level TUI session). */
 	settingsApproval: boolean;
+	/** Harness self-identity for the active model; `antigravity` drops omp's name from scheme docs. Default: `omp`. */
+	harnessIdentity?: HarnessIdentity;
 }
 
 /**
