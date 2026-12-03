@@ -1980,6 +1980,14 @@ export class SelectorController {
 					// The dialog renders the full URL (SSH-safe copy target) and
 					// opens the browser best-effort.
 					dialog.showAuth(info.url, info.instructions, info.launchUrl);
+					// The URL is wrapped across several screen rows; selecting it can
+					// splice spaces in at the row breaks, which invalidates the link.
+					// Stage the exact URL on the clipboard via OSC 52 (reaches the local
+					// clipboard over SSH) so nothing has to be selected across rows.
+					void copyToClipboard(info.url).then(
+						() => this.ctx.showStatus("Sign-in link copied to clipboard"),
+						() => {},
+					);
 				},
 				onPrompt: prompt => dialog.showPrompt(prompt),
 				onProgress: (message: string) => {
