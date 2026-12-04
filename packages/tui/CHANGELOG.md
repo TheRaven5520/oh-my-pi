@@ -14,6 +14,7 @@
 - Central focus mode (`CentralFocusOptions`): a single-chat view that renders only assistant reply text through the normal transcript builder, keeps Central's question forms, and adds a prefixed composer with local slash commands. It keeps the last view and draft and shows `not responding; retrying` while the chat does not answer, is unlisted, or is restarting.
 
 ### Fixed
+- Typing `8)` or `8-)` (as in a numbered list) no longer turns into 😎; `B)` and `B-)` still do.
 - Scrolling back to the live chat repaints the borrowed screen rows and appends new output without rewriting unchanged transcript history.
 - Headings, table headers and other non-inline bold keep their own color under `mdBold`; `dark-claude` headings had turned lavender instead of `mdHeading`.
 - `omp central --focus` no longer leaves a repeated message marked `(queued)` forever when an older identical message drops off the front of Central's capped transcript in the same reload that adds the new copy. Queued messages now match the transcript's message ids, not counts.

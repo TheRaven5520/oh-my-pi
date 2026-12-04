@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import {
 	applyEmojiCompletion,
+	expandEmoticons,
 	getEmojiSuggestions,
 	tryEmojiInlineReplace,
 } from "@oh-my-pi/pi-tui/prompt/emoji-autocomplete";
@@ -76,6 +77,20 @@ describe("emoji autocomplete", () => {
 
 		it("returns null for filtered flag shortcodes", () => {
 			expect(tryEmojiInlineReplace(":jordan:")).toBeNull();
+		});
+
+		it("leaves numbered-list markers like `8)` as typed", () => {
+			expect(tryEmojiInlineReplace("8) ")).toBeNull();
+			expect(tryEmojiInlineReplace("step 8-) ")).toBeNull();
+			expect(tryEmojiInlineReplace("cool B) ")).toEqual({ replaceLen: 3, insert: "😎 " });
+		});
+	});
+
+	describe("expandEmoticons", () => {
+		it("leaves numbered-list markers like `8)` as typed on submit", () => {
+			expect(expandEmoticons("7) foo\n8) bar")).toBe("7) foo\n8) bar");
+			expect(expandEmoticons("nice 8)")).toBe("nice 8)");
+			expect(expandEmoticons("nice B)")).toBe("nice 😎");
 		});
 	});
 
