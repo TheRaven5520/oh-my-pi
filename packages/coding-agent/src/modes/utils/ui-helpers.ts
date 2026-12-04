@@ -71,6 +71,7 @@ import {
 	buildAsyncResultBlock,
 	buildFileMentionBlock,
 	buildIrcMessageCard,
+	buildParentIrcSteerCard,
 	buildLaunchCompletionBlock,
 	normalizeToolArgs,
 	resolveAssistantErrorPresentation,
@@ -307,7 +308,12 @@ export class UiHelpers {
 			case "user":
 			case "developer": {
 				const userText = message.role === "user" ? textContent(message.content) : "";
-				if (userText) {
+				const steerCard = userText
+					? buildParentIrcSteerCard(message, userText, () => this.ctx.toolOutputExpanded)
+					: undefined;
+				if (steerCard) {
+					this.ctx.chatContainer.addChild(steerCard);
+				} else if (userText) {
 					const isSynthetic = message.role === "developer" ? true : (message.synthetic ?? false);
 					const cached = options?.reuseSettledComponent
 						? this.ctx.transcriptMessageComponents.get(message)

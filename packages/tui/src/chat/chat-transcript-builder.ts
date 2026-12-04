@@ -41,6 +41,7 @@ import {
 	buildAsyncResultBlock,
 	buildFileMentionBlock,
 	buildIrcMessageCard,
+	buildParentIrcSteerCard,
 	buildLaunchCompletionBlock,
 	normalizeToolArgs,
 	resolveAssistantErrorPresentation,
@@ -335,7 +336,10 @@ export class ChatTranscriptBuilder {
 				if (message.role === "user") this.#resolveWaitingPoll();
 				if (message.role === "user") this.#resolveTodoSnapshot();
 				const userText = message.role === "user" ? textContent(message.content) : "";
-				if (userText) {
+				const steerCard = userText ? buildParentIrcSteerCard(message, userText, () => this.#expanded) : undefined;
+				if (steerCard) {
+					this.container.addChild(steerCard);
+				} else if (userText) {
 					const isSynthetic = message.role === "developer" ? true : (message.synthetic ?? false);
 					// Synthetic (agent-attributed) inputs — chiefly the advisor's `Session
 					// update` replay dumps — can be hundreds of KiB of Markdown each.

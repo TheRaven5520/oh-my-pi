@@ -52,6 +52,7 @@ import {
 import {
 	assistantHasVisibleContent,
 	assistantUsageIsBilled,
+	isParentIrcSteer,
 	splitAssistantMessageToolTimeline,
 } from "@oh-my-pi/pi-tui/chat/transcript-render-helpers";
 import { isWarpCliAgentProtocolActive } from "../warp-events";
@@ -1160,6 +1161,14 @@ export class EventController {
 			if (event.message.role === "custom" && readQueueChipText(event.message.details)) {
 				this.ctx.updatePendingMessagesDisplay();
 			}
+			this.ctx.ui.requestRender();
+		} else if (
+			event.message.role === "user" &&
+			isParentIrcSteer(event.message.attribution, textContent(event.message.content))
+		) {
+			// The `irc_message` card for this steer is already on screen; the persisted steer renders
+			// as the same card on history rebuilds, so a live user bubble would only show the raw template.
+			this.ctx.updatePendingMessagesDisplay();
 			this.ctx.ui.requestRender();
 		} else if (event.message.role === "user") {
 			vocalizer.clear();

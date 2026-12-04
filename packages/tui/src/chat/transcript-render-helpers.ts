@@ -158,6 +158,36 @@ export function buildIrcMessageCard(message: CustomOrHookMessage, getExpanded: (
 	);
 }
 
+/** A parent IRC message steered into a running turn: `[Wait interrupted by message]` plus an `<irc from="parent">` envelope. */
+const PARENT_IRC_STEER =
+	/^\[Wait interrupted by message\]\n<irc from="parent" agent="([^"\n]*)">\n([\s\S]*)\n<\/irc>\s*$/;
+
+/**
+ * Whether a user-role message is really a parent IRC steer (`attribution: "agent"` plus the steer
+ * template). Live, the matching `irc_message` card is already on screen, so the user bubble is skipped.
+ */
+export function isParentIrcSteer(attribution: string | undefined, text: string): boolean {
+	return attribution === "agent" && PARENT_IRC_STEER.test(text);
+}
+
+/**
+ * Card for a parent IRC steer, or undefined for any other user message. The steer is the only persisted
+ * record of that message, so history rebuilds use this to show an IRC card instead of a user bubble.
+ */
+export function buildParentIrcSteerCard(
+	message: { attribution?: string; timestamp?: number },
+	text: string,
+	getExpanded: () => boolean,
+): Component | undefined {
+	const match = message.attribution === "agent" ? PARENT_IRC_STEER.exec(text) : null;
+	if (!match) return undefined;
+	return createIrcMessageCard(
+		{ kind: "incoming", from: match[1], body: match[2], timestamp: message.timestamp },
+		getExpanded,
+		theme,
+	);
+}
+
 /**
  * Render a `fileMention` message's files as a transcript block of "Read <path>"
  * rows. `indent` sets the left pad: the live chat renders within an outer gutter
