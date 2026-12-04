@@ -75,27 +75,30 @@ function createHarness() {
 		sendCustomMessage: vi.fn(async () => {}),
 	} as unknown as InteractiveModeContext["session"];
 	const getSessionFile = vi.fn((): string | undefined => parentFile);
+	const ensureOnDisk = vi.fn(async () => {});
 	const sessionManager = {
 		getSessionFile,
 		getCwd: vi.fn(() => tempDir.path()),
 		getArtifactsDir: vi.fn(() => artifactsDir),
 		getSessionId: vi.fn(() => "parent-local-session"),
-		ensureOnDisk: vi.fn(async () => {}),
+		ensureOnDisk,
 		flush: vi.fn(async () => {}),
 	} as unknown as InteractiveModeContext["sessionManager"];
+	const showStatus = vi.fn();
+	const showError = vi.fn();
 	const ctx = {
 		session,
 		sessionManager,
 		settings: Settings.isolated({}),
-		showStatus: vi.fn(),
-		showError: vi.fn(),
+		showStatus,
+		showError,
 		focusAgentSession: vi.fn(async () => {}),
 	} as unknown as InteractiveModeContext;
 	const cloneManager = { appendCustomEntry: vi.fn(), close: vi.fn(async () => {}) } as unknown as SessionManager;
 	const forkSpy = vi.spyOn(SessionManager, "forkFrom").mockResolvedValue(cloneManager);
 	const fork = createForkStub();
 	let options: CreateAgentSessionOptions | undefined;
-	vi.spyOn(sdkModule, "createAgentSession").mockImplementation(async received => {
+	const createSessionSpy = vi.spyOn(sdkModule, "createAgentSession").mockImplementation(async received => {
 		const opts: CreateAgentSessionOptions = received ?? {};
 		options = opts;
 		// The SDK registers the agent before handing back its session.
@@ -120,6 +123,10 @@ function createHarness() {
 		artifactsDir,
 		ctx,
 		forkSpy,
+		createSessionSpy,
+		ensureOnDisk,
+		showStatus,
+		showError,
 		getSessionFile,
 		fork,
 		sends,
@@ -242,6 +249,128 @@ describe("ForkCommandController", () => {
 
 		expect(forkIds()).toEqual([]);
 		expect(h.fork.session.dispose).toHaveBeenCalled();
+	});
+
+	describe("sendBackground", () => {
+		function backgroundIds(): string[] {
+			return AgentRegistry.global()
+				.list()
+				.filter(ref => ref.id.startsWith("background"))
+				.map(ref => ref.id);
+		}
+
+		it("creates background-<name> once, snapshots main, and sends the input without giving it hand_back", async () => {
+			const h = createHarness();
+			const controller = new ForkCommandController(h.ctx);
+
+			await controller.sendBackground("ui", "restyle the panel");
+
+			expect(backgroundIds()).toEqual(["background-ui"]);
+			expect(h.forkSpy).toHaveBeenCalledWith(
+				expect.any(String),
+				h.tempDir.path(),
+				h.artifactsDir,
+				undefined,
+				expect.objectContaining({ sessionFile: expect.stringMatching(/background-ui-.+\.jsonl$/) }),
+			);
+			expect(h.options.agentDisplayName).toBe("background-ui");
+			expect(h.options.parentAgentId).toBe(MAIN_AGENT_ID);
+			expect(h.options.customTools?.some(tool => tool.name === "hand_back") ?? false).toBe(false);
+			expect(h.fork.session.prompt).toHaveBeenCalledWith("restyle the panel", {
+				attribution: "user",
+				streamingBehavior: "steer",
+			});
+			// The role notice is persisted and names the read/ask channels back to main.
+			expect(h.fork.persisted).toEqual([
+				expect.objectContaining({
+					role: "developer",
+					content: expect.stringMatching(/cause="background"[\s\S]*history:\/\/Main[\s\S]*agent:\/\/Main/),
+				}),
+			]);
+			expect(h.ctx.focusAgentSession).not.toHaveBeenCalled();
+			expect(AgentLifecycleManager.global().has("background-ui")).toBe(true);
+		});
+
+		it("uses the plain id background without a name", async () => {
+			const h = createHarness();
+			const controller = new ForkCommandController(h.ctx);
+
+			await controller.sendBackground(undefined, "tidy imports");
+
+			expect(backgroundIds()).toEqual(["background"]);
+		});
+
+		it("reuses the chat for later inputs and steers it when it is mid-turn", async () => {
+			const h = createHarness();
+			const controller = new ForkCommandController(h.ctx);
+			await controller.sendBackground("ui", "first");
+			h.showStatus.mockClear();
+
+			await controller.sendBackground("ui", "second");
+			h.fork.session.isStreaming = true;
+			await controller.sendBackground("ui", "third");
+
+			expect(h.forkSpy).toHaveBeenCalledTimes(1);
+			expect(h.createSessionSpy).toHaveBeenCalledTimes(1);
+			expect(h.fork.session.prompt).toHaveBeenCalledTimes(3);
+			expect(h.fork.session.prompt).toHaveBeenNthCalledWith(1, "first", expect.anything());
+			expect(h.fork.session.prompt).toHaveBeenNthCalledWith(2, "second", expect.anything());
+			expect(h.fork.session.prompt).toHaveBeenNthCalledWith(3, "third", expect.anything());
+			expect(h.showStatus).toHaveBeenNthCalledWith(1, "Sent to background-ui");
+			expect(h.showStatus).toHaveBeenNthCalledWith(2, "Steered background-ui's running turn");
+		});
+
+		it("keeps named chats independent", async () => {
+			const h = createHarness();
+			const controller = new ForkCommandController(h.ctx);
+
+			await controller.sendBackground("ui", "a");
+			await controller.sendBackground("docs", "b");
+
+			expect(backgroundIds().sort()).toEqual(["background-docs", "background-ui"]);
+			expect(h.forkSpy).toHaveBeenCalledTimes(2);
+		});
+
+		it("creates a fresh chat from the current main after the old one was closed", async () => {
+			const h = createHarness();
+			const controller = new ForkCommandController(h.ctx);
+			await controller.sendBackground("ui", "a");
+			expect(await controller.close("background-ui")).toBe(true);
+
+			await controller.sendBackground("ui", "b");
+
+			expect(h.forkSpy).toHaveBeenCalledTimes(2);
+			const files = h.forkSpy.mock.calls.map(call => call[4]?.sessionFile);
+			expect(new Set(files).size).toBe(2);
+			expect(backgroundIds()).toEqual(["background-ui"]);
+		});
+
+		it("reports a second send while the first open is still in flight instead of opening twice", async () => {
+			const h = createHarness();
+			const controller = new ForkCommandController(h.ctx);
+			const release = Promise.withResolvers<void>();
+			h.ensureOnDisk.mockReturnValueOnce(release.promise);
+
+			const first = controller.sendBackground("ui", "a");
+			await controller.sendBackground("ui", "b");
+			expect(h.showError).toHaveBeenCalledWith(expect.stringContaining("still starting"));
+			release.resolve();
+			await first;
+
+			expect(h.forkSpy).toHaveBeenCalledTimes(1);
+			expect(h.fork.session.prompt).toHaveBeenCalledTimes(1);
+		});
+
+		it("shows an error and creates nothing when the session is not persisted", async () => {
+			const h = createHarness();
+			h.getSessionFile.mockReturnValue(undefined);
+			const controller = new ForkCommandController(h.ctx);
+
+			await controller.sendBackground("ui", "a");
+
+			expect(h.showError).toHaveBeenCalledWith("/background requires a persisted session.");
+			expect(backgroundIds()).toEqual([]);
+		});
 	});
 });
 

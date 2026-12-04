@@ -2,10 +2,12 @@ import { type } from "@oh-my-pi/omptype";
 import { Snowflake } from "@oh-my-pi/pi-utils";
 import type { CustomTool } from "../../extensibility/custom-tools/types";
 import { IrcBus } from "../../irc/bus";
+import backgroundContextPrompt from "../../prompts/system/background-context.md" with { type: "text" };
 import forkContextPrompt from "../../prompts/system/fork-context.md" with { type: "text" };
 import { AgentLifecycleManager } from "../../registry/agent-lifecycle";
 import { AgentRegistry, type AgentRef } from "../../registry/agent-registry";
 import * as sdk from "../../sdk";
+import type { PromptOptions } from "../../session/agent-session-types";
 import type { AgentSession } from "../../session/agent-session";
 import { SessionManager } from "../../session/session-manager";
 import { USER_TODO_EDIT_CUSTOM_TYPE } from "../../tools/todo";
@@ -77,18 +79,40 @@ function createHandBackTool(forkId: string, parentId: string): CustomTool<typeof
 
 interface ForkEntry {
 	readonly id: string;
+	/** Persisted developer notice that tells the chat its role; restored after compaction. */
+	readonly notice: string;
+	/** Whether the chat gets `hand_back` (`/fork` reports to main; `/background` does not). */
+	readonly handBack: boolean;
 	closing: boolean;
 	detach: (() => void)[];
 }
 
+/** What distinguishes one kind of fork chat from another when opening it. */
+interface ForkSpec {
+	/** Slash command that opened it, for error messages. */
+	command: "/fork" | "/background";
+	/** Noun for error messages. */
+	label: string;
+	id: string;
+	/** Transcript file stem inside the parent's artifact dir. */
+	fileId: string;
+	displayName: string;
+	notice: string;
+	handBack: boolean;
+}
+
 /**
- * `/fork`: a clone of the current chat that lives in the agents panel. The
- * user opens it from the panel and talks to it directly; it posts updates and
- * a final report back to the main session with `hand_back`. Forks stay live
- * for follow-ups until closed from the panel or the main session changes.
+ * `/fork` and `/background`: clones of the current chat that live in the agents
+ * panel. A `/fork` chat is opened from the panel and talked to directly; it posts
+ * updates and a final report back to the main session with `hand_back`. A
+ * `/background` chat is fed inputs by name and works unattended, reading or
+ * messaging main for context. Both stay live for follow-ups until closed from the
+ * panel or the main session changes.
  */
 export class ForkCommandController {
 	readonly #forks = new Map<string, ForkEntry>();
+	/** Background chat ids whose first open is still in flight. */
+	readonly #opening = new Set<string>();
 
 	constructor(private readonly ctx: InteractiveModeContext) {}
 
@@ -103,49 +127,129 @@ export class ForkCommandController {
 	}
 
 	async start(request: string): Promise<void> {
+		const id = `Fork-${Snowflake.next()}`;
+		const live = await this.#open({
+			command: "/fork",
+			label: "fork",
+			id,
+			fileId: id,
+			displayName: request ? previewRequest(request) : "fork",
+			notice: forkContextPrompt,
+			handBack: true,
+		});
+		if (!live) return;
+		if (request) {
+			this.#prompt(id, live, request, { attribution: "user" });
+			this.ctx.showStatus(`Forked to ${id} — open it from the agents panel (↓ then Enter)`);
+			return;
+		}
+		try {
+			await this.ctx.focusAgentSession(id);
+		} catch (error) {
+			this.ctx.showError(error instanceof Error ? error.message : String(error));
+		}
+	}
+
+	/**
+	 * `/background`: send `input` to the background chat `background-<name>` (`background` without a name),
+	 * creating it from the current main session the first time. A chat that is mid-turn is steered; the
+	 * snapshot of main is taken once, at creation.
+	 */
+	async sendBackground(name: string | undefined, input: string): Promise<void> {
+		const id = name ? `background-${name}` : "background";
+		if (this.#opening.has(id)) {
+			this.ctx.showError(`${id} is still starting; send again in a moment.`);
+			return;
+		}
+		const existing = this.#forks.get(id);
+		if (existing?.closing) {
+			this.ctx.showError(`${id} is closing; send again in a moment.`);
+			return;
+		}
+		let live: AgentSession | undefined;
+		if (existing) {
+			live = AgentRegistry.global().get(id)?.session ?? undefined;
+			if (!live) {
+				this.ctx.showError(`${id} is no longer running; close it from the agents panel and send again.`);
+				return;
+			}
+		} else {
+			this.#opening.add(id);
+			try {
+				live = await this.#open({
+					command: "/background",
+					label: "background chat",
+					id,
+					fileId: `${id}-${Snowflake.next()}`,
+					displayName: id,
+					notice: backgroundContextPrompt,
+					handBack: false,
+				});
+			} finally {
+				this.#opening.delete(id);
+			}
+			if (!live) return;
+		}
+		const steering = existing !== undefined && live.isStreaming;
+		this.#prompt(id, live, input, { attribution: "user", streamingBehavior: "steer" });
+		this.ctx.showStatus(
+			!existing
+				? `Started ${id} — open it from the agents panel (↓ then Enter)`
+				: steering
+					? `Steered ${id}'s running turn`
+					: `Sent to ${id}`,
+		);
+	}
+
+	/** Fork the main transcript into a live, registered chat; shows the error and returns undefined on failure. */
+	async #open(spec: ForkSpec): Promise<AgentSession | undefined> {
 		const session = this.ctx.session;
 		const model = session.model;
 		if (!model) {
-			this.ctx.showError("No active model available for /fork.");
-			return;
+			this.ctx.showError(`No active model available for ${spec.command}.`);
+			return undefined;
 		}
 		const parentFile = this.ctx.sessionManager.getSessionFile();
 		if (!parentFile) {
-			this.ctx.showError("/fork requires a persisted session.");
-			return;
+			this.ctx.showError(`${spec.command} requires a persisted session.`);
+			return undefined;
 		}
 
 		const parent = captureSessionCloneParent(this.ctx, model, parentFile);
-		const forkId = `Fork-${Snowflake.next()}`;
-		const cloneFile = parent.cloneFile(forkId);
-		const displayName = request ? previewRequest(request) : "fork";
+		const cloneFile = parent.cloneFile(spec.fileId);
 
 		await this.ctx.sessionManager.ensureOnDisk();
 		await this.ctx.sessionManager.flush();
 
-		const entry: ForkEntry = { id: forkId, closing: false, detach: [] };
-		this.#forks.set(forkId, entry);
+		const entry: ForkEntry = {
+			id: spec.id,
+			notice: spec.notice,
+			handBack: spec.handBack,
+			closing: false,
+			detach: [],
+		};
+		this.#forks.set(spec.id, entry);
 		let live: AgentSession;
 		try {
 			const manager = await parent.forkTranscript(cloneFile);
-			live = await this.#createSession(parent, entry, displayName, manager, undefined);
+			live = await this.#createSession(parent, entry, spec.displayName, manager, undefined);
 			live.setTodoPhases([]);
 			manager.appendCustomEntry(USER_TODO_EDIT_CUSTOM_TYPE, { phases: [] });
-			this.#appendNotice(live);
+			this.#appendNotice(live, entry.notice);
 		} catch (error) {
-			this.#forks.delete(forkId);
+			this.#forks.delete(spec.id);
 			for (const detach of entry.detach) detach();
 			await removeCloneSession(cloneFile);
-			this.ctx.showError(`Cannot open fork: ${error instanceof Error ? error.message : String(error)}`);
-			return;
+			this.ctx.showError(`Cannot open ${spec.label}: ${error instanceof Error ? error.message : String(error)}`);
+			return undefined;
 		}
 
 		const lifecycle = AgentLifecycleManager.global();
-		const ref = AgentRegistry.global().get(forkId);
+		const ref = AgentRegistry.global().get(spec.id);
 		if (ref) {
 			// No idle TTL: a fork waits for follow-ups until explicitly closed.
 			lifecycle.adopt(
-				forkId,
+				spec.id,
 				{
 					idleTtlMs: 0,
 					revive: async expected => {
@@ -154,7 +258,7 @@ export class ForkCommandController {
 							throwIfMissing: true,
 						});
 						try {
-							return await this.#createSession(parent, entry, displayName, reopened, expected);
+							return await this.#createSession(parent, entry, spec.displayName, reopened, expected);
 						} catch (error) {
 							await reopened.close();
 							throw error;
@@ -164,17 +268,7 @@ export class ForkCommandController {
 				ref,
 			);
 		}
-
-		if (request) {
-			this.#prompt(forkId, live, request);
-			this.ctx.showStatus(`Forked to ${forkId} — open it from the agents panel (↓ then Enter)`);
-			return;
-		}
-		try {
-			await this.ctx.focusAgentSession(forkId);
-		} catch (error) {
-			this.ctx.showError(error instanceof Error ? error.message : String(error));
-		}
+		return live;
 	}
 
 	/** Close a fork from the agents panel, whether or not it has reported. */
@@ -201,7 +295,7 @@ export class ForkCommandController {
 		sessionManager: SessionManager,
 		expectedAgentRef: AgentRef | undefined,
 	): Promise<AgentSession> {
-		const handBack = createHandBackTool(entry.id, parent.ownerId);
+		const handBack = entry.handBack ? [createHandBackTool(entry.id, parent.ownerId)] : undefined;
 		const { session } = await sdk.createAgentSession(
 			parent.sessionOptions({
 				sessionManager,
@@ -209,7 +303,7 @@ export class ForkCommandController {
 				displayName,
 				providerSessionId: `${parent.parentSessionId}:fork:${entry.id}`,
 				expectedAgentRef,
-				extraTools: [handBack],
+				extraTools: handBack,
 			}),
 		);
 		for (const detach of entry.detach.splice(0)) detach();
@@ -220,17 +314,19 @@ export class ForkCommandController {
 		// Compaction can summarize the notice away; restore it so the fork keeps its role.
 		entry.detach.push(
 			session.subscribe(event => {
-				if (event.type === "auto_compaction_end" && event.result && !event.aborted) this.#appendNotice(session);
+				if (event.type === "auto_compaction_end" && event.result && !event.aborted) {
+					this.#appendNotice(session, entry.notice);
+				}
 			}),
 		);
 		return session;
 	}
 
 	/** Persist the fork's role so a revived or compacted fork still knows the main chat's work is not its own. */
-	#appendNotice(session: AgentSession): void {
+	#appendNotice(session: AgentSession, content: string): void {
 		const notice = {
 			role: "developer" as const,
-			content: forkContextPrompt,
+			content,
 			attribution: "agent" as const,
 			timestamp: Date.now(),
 		};
@@ -238,8 +334,8 @@ export class ForkCommandController {
 		session.sessionManager.appendMessage(notice);
 	}
 
-	#prompt(forkId: string, live: AgentSession, request: string): void {
-		live.prompt(request, { attribution: "user" }).catch((error: unknown) => {
+	#prompt(forkId: string, live: AgentSession, request: string, options: PromptOptions): void {
+		live.prompt(request, options).catch((error: unknown) => {
 			this.ctx.showError(`Fork ${forkId}: ${error instanceof Error ? error.message : String(error)}`);
 		});
 	}

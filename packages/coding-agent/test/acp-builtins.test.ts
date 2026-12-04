@@ -656,6 +656,7 @@ describe("ACP builtin slash commands", () => {
 			"/new",
 			"/delete",
 			"/fork",
+			"/background hi",
 			"/duplicate",
 		];
 		for (const cmd of removedCommands) {

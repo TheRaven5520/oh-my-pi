@@ -466,6 +466,32 @@ unchanged.
 `/duplicate` (previously `/fork`) still copies the whole session into a new
 session file and switches to it.
 
+### `/background [--name <name>] "<input>"`
+
+Sends `<input>` to a persistent background chat and stays in the main chat, for work
+that needs no conversation. The chat is the same kind of clone as a `/fork` (agents
+panel row, `Enter` to watch, `x` on an idle one to close, closed when the main session
+changes), with these differences:
+
+- Its id is `background-<name>`, or `background` without `--name`, so several can
+  coexist (`/background --name ui "restyle the panel"`). Names are letters, digits, `-`
+  and `_`, at most 40 characters, and only a leading `--name` is a flag. The input may
+  be one quoted word or plain text.
+- The first input creates the chat from the main conversation as it is then; later
+  inputs go to the same chat and never refresh that snapshot. A chat that is mid-turn
+  is steered by the new input at its next step boundary. After you close a chat, the
+  same name starts a fresh one from the current main session.
+- It has no `hand_back`, and nothing is posted into the main chat when it finishes:
+  its last message is its result, read in the agents panel.
+- A persisted developer notice tells it to `read history://Main` for what main has
+  done since, and to `write agent://Main` only for what main alone knows. That message
+  wakes an idle main for a visible turn in your chat; main answers by writing back to
+  the chat. A main in plan mode receives the message without waking, so no reply may
+  come and the chat is told to carry on.
+- Like `/fork`, it runs with auto-approve (yolo), because it works unattended.
+- It is not revived by resuming the main session: its transcript
+  (`background-<name>-<id>.jsonl` in the artifact directory) stays on disk only.
+
 ## 13) Bundled command note: `/annotate`
 
 `/annotate` lets the operator attach notes to a diff or text before the agent acts. With no argument it opens a source menu.

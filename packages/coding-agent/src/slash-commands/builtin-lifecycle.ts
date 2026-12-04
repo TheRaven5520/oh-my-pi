@@ -23,6 +23,7 @@ import { discoverTitleSystemPromptFile, resolvePromptInput } from "../system-pro
 import { isLowSignalTitleInput } from "../tiny/text";
 import { resolveToCwd } from "../tools/path-utils";
 import { commandConsumed, errorMessage, usage } from "./helpers/parse";
+import { parseBackgroundArgs } from "./helpers/background";
 import { handleSshAcp } from "./helpers/ssh";
 import type {
 	ParsedSlashCommand,
@@ -490,6 +491,23 @@ export const BUILTIN_LIFECYCLE_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> =
 			const request = command.text.slice(`/${command.name}`.length).trim();
 			runtime.ctx.editor.setText("");
 			await runtime.ctx.handleForkAgentCommand(request);
+		},
+	},
+	{
+		name: "background",
+		icon: "branch",
+		description: "Send input to a background chat in the agents panel that works on its own",
+		inlineHint: '[--name <name>] "<input>"',
+		allowArgs: true,
+		handleTui: async (command, runtime) => {
+			const parsed = parseBackgroundArgs(command.text.slice(`/${command.name}`.length));
+			// A bad invocation keeps the draft so it can be corrected and resent.
+			if (typeof parsed === "string") {
+				runtime.ctx.showError(parsed);
+				return;
+			}
+			clearSubmittedText(runtime);
+			await runtime.ctx.handleBackgroundCommand(parsed.name, parsed.input);
 		},
 	},
 	{

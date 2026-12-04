@@ -1,6 +1,7 @@
 # Changelog
 
 ## [Unreleased]
+- `/background [--name <name>] "<input>"` sends the input to a persistent background chat (`background-<name>`, or `background`) shown in the agents panel, creating it from the current chat on first use and steering it when it is mid-turn. It works unattended, can `read history://Main` and message main for context, and posts nothing into the main chat when done. Like `/fork`, it closes when the main session changes.
 - `/login` copies the full sign-in link to the clipboard (OSC 52, works over SSH) when the dialog opens, so it no longer has to be selected across wrapped rows, where stray spaces broke the link.
 - Gemini models (SpriliCred `sprilicred-google` `gemini-4-*`, native `google`, `google/gemini-*` on OpenRouter-style providers) get Google Antigravity's public identity line in the system prompt instead of "You are omp's trusted coding assistant.", and the `cfg://` line says "harness settings" instead of "omp settings". Other models get the same prompt as before. Prompt text only: endpoint, SpriliCred key, headers, tool names and schemas are unchanged. Switching models to or from Gemini rebuilds the prompt even when `includeModelInPrompt` is off.
 - OMP stays on the selected model after errors or quota exhaustion. To switch, use `/model`; configured fallback chains are ignored.

@@ -7435,7 +7435,11 @@ export class InteractiveMode implements InteractiveModeContext {
 		if (this.goalModeEnabled && !this.goalModePaused)
 			items.push({ kind: "goal", id: "goal", label: "goal mode run" });
 		if (this.#forkCommandController.size > 0)
-			items.push({ kind: "fork", id: "forks", label: `${this.#forkCommandController.size} open /fork chat(s)` });
+			items.push({
+				kind: "fork",
+				id: "forks",
+				label: `${this.#forkCommandController.size} open fork/background chat(s)`,
+			});
 		if (this.#liveCommandController.active) items.push({ kind: "voice", id: "live", label: "live voice session" });
 		if (this.collabController.host) items.push({ kind: "collab", id: "collab", label: "collaboration session" });
 		if (this.hasActiveBtw() || this.hasActiveOmfg() || this.hasActiveCleanse())
@@ -8919,6 +8923,10 @@ export class InteractiveMode implements InteractiveModeContext {
 
 	handleForkAgentCommand(request: string): Promise<void> {
 		return this.#forkCommandController.start(request);
+	}
+
+	handleBackgroundCommand(name: string | undefined, input: string): Promise<void> {
+		return this.#forkCommandController.sendBackground(name, input);
 	}
 
 	hasActiveBtw(): boolean {

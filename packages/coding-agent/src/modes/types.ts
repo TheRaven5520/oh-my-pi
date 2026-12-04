@@ -589,6 +589,8 @@ export interface InteractiveModeContext {
 	handleTanCommand(work: string): Promise<void>;
 	/** `/fork`: open a forked chat in the agents panel that reports back to this session. */
 	handleForkAgentCommand(request: string): Promise<void>;
+	/** `/background`: send input to a named background chat (created on first use) that works unattended. */
+	handleBackgroundCommand(name: string | undefined, input: string): Promise<void>;
 	hasActiveBtw(): boolean;
 	handleBtwEscape(): boolean;
 	handleBtwBranchKey(): Promise<boolean>;
