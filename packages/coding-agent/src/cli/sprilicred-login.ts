@@ -103,15 +103,17 @@ const NONE_EFFORT_MODELS: Record<string, true> = {
 // Models that reject the `none` tier: thinking off sends their lowest listed effort. Written
 // explicitly (not omitted) so an owned `none-effort` an older login wrote is replaced.
 const LOWEST_EFFORT_MODELS: Record<string, true> = {
+	"gpt-6.3-astra": true,
 	"gpt-6.2-astra": true,
 	"gpt-6.2-sol": true,
 	"gpt-6-astra": true,
 	"gpt-6.1-sol": true,
 };
-// From GPT-6.2 the Responses API appends top-level `instructions` after `input` and bills them
+// From GPT-6.2 (and GPT-6.3 Astra) the Responses API appends top-level `instructions` after `input` and bills them
 // uncached on every request, so these send the system prompt as a leading `developer` message
 // (connect.py model_fields, SpriliCred release-147). Do not guess for future IDs.
 const DEVELOPER_ROLE_MODELS: Record<string, true> = {
+	"gpt-6.3-astra": true,
 	"gpt-6.2-astra": true,
 	"gpt-6.2-sol": true,
 };
