@@ -232,6 +232,7 @@ async function createContext() {
 		isBashMode: false,
 		isPythonMode: false,
 		toolDisplayState: "claude",
+		syncWorkingPulse: vi.fn(),
 		toolOutputExpanded: false,
 		settings: Settings.isolated(),
 		chatContainer: { children: [], setToolDisplayState: vi.fn(), resetStableEmission: vi.fn() },

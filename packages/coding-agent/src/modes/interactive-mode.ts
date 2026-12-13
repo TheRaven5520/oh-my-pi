@@ -247,6 +247,7 @@ import {
 	VibeSessionRegistry,
 } from "../vibe/runtime";
 import { AssistantMessageComponent } from "@oh-my-pi/pi-tui/chat/assistant-message";
+import { WorkingPulseComponent } from "@oh-my-pi/pi-tui/chat/working-pulse";
 import { setTranscriptActionHandler } from "@oh-my-pi/pi-tui/chat/transcript-actions";
 import { StatusNotice } from "@oh-my-pi/pi-tui/chrome/status-notice";
 import { ToolExecutionComponent } from "@oh-my-pi/pi-tui/chat/tool-execution";
@@ -495,6 +496,10 @@ const JUDGMENT_BATCH_PROGRESS_RETAIN_MS = 1_000;
 /** Startup emits several status-bar changes within a second; persist only the settled one. */
 const COMPOSER_STATUS_PERSIST_DELAY_MS = 1_000;
 const DEFAULT_WORKING_MESSAGE = "Working…";
+/** The Working pulse's label: the working message without the trailing ellipsis, as "Thinking" has none. */
+function workingPulseLabel(message: string): string {
+	return message.replace(/(?:…|\.{3})$/, "");
+}
 /** Native working-message shimmer under a session accent: the hue itself is the terminal's `accent`. */
 const NATIVE_ACCENT_SHIMMER: ShimmerPalette = { low: "dim", mid: "accent", high: "accent", bold: true };
 
@@ -1659,6 +1664,9 @@ export class InteractiveMode implements InteractiveModeContext {
 	}
 	/** Message the working row shows; mirrors what the loader was last given. */
 	#workingMessage = DEFAULT_WORKING_MESSAGE;
+	/** Orange Working pulse under the transcript while hidden tool activity runs; see {@link syncWorkingPulse}. */
+	#workingPulse: WorkingPulseComponent | undefined;
+	readonly #workingPulseContainer = new AnchoredLiveContainer();
 	/**
 	 * The native row's `elapsed` origin: the viewed session's run start, so a
 	 * loader recreated by a focus switch keeps the real elapsed time.
@@ -2466,6 +2474,8 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.composer.setRuntimeChildren(
 			[
 				this.chatContainer,
+				// Where the hidden Thinking pulse sits: directly under the transcript.
+				this.#workingPulseContainer,
 				this.pendingMessagesContainer,
 				this.todoContainer,
 				this.subagentContainer,
@@ -2510,6 +2520,7 @@ export class InteractiveMode implements InteractiveModeContext {
 					this.deferredCommandContainer,
 					this.usageContainer,
 					this.progressHudContainer,
+					this.#workingPulseContainer,
 					this.statusContainer,
 					this.pendingMessagesContainer,
 					this.hookWidgetContainerAbove,
@@ -8334,6 +8345,7 @@ export class InteractiveMode implements InteractiveModeContext {
 			if (this.loadingAnimation) {
 				this.loadingAnimation.setMessage(DEFAULT_WORKING_MESSAGE);
 				this.#workingMessage = DEFAULT_WORKING_MESSAGE;
+				this.#workingPulse?.setLabel(workingPulseLabel(DEFAULT_WORKING_MESSAGE));
 			}
 			return;
 		}
@@ -8341,10 +8353,34 @@ export class InteractiveMode implements InteractiveModeContext {
 		if (this.loadingAnimation) {
 			this.loadingAnimation.setMessage(message);
 			this.#workingMessage = message;
+			this.#workingPulse?.setLabel(workingPulseLabel(message));
 			return;
 		}
 
 		this.#pendingWorkingMessage = message;
+	}
+
+	/**
+	 * Show the orange Working pulse while a turn runs with tool activity hidden
+	 * and the model is not visibly producing thinking or reply text, so a hidden
+	 * turn always reads as Thinking or Working. Idempotent; called after agent
+	 * events and display-state changes.
+	 */
+	syncWorkingPulse(): void {
+		const show =
+			this.toolDisplayState === "hidden" &&
+			this.viewSession.isStreaming &&
+			!this.streamingComponent?.isStreamingProse();
+		if (show === (this.#workingPulse !== undefined)) return;
+		if (show) {
+			this.#workingPulse = new WorkingPulseComponent(this.ui, workingPulseLabel(this.#workingMessage));
+			this.#workingPulseContainer.addChild(this.#workingPulse);
+		} else {
+			this.#workingPulse?.dispose();
+			this.#workingPulse = undefined;
+			this.#workingPulseContainer.clear();
+		}
+		this.ui.requestRender();
 	}
 
 	applyPendingWorkingMessage(): void {

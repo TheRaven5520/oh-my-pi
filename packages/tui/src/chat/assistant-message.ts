@@ -128,9 +128,9 @@ function resolveThinkingDisplay(block: ThinkingContentBlock, proseOnly: boolean)
  * in place without shifting the line or the trailing speed badge. The dwell per
  * frame eases between {@link THINKING_DOTS_FRAME_MS_MIN} and
  * {@link THINKING_DOTS_FRAME_MS_MAX} across each revolution (see
- * {@link AssistantMessageComponent.thinkingDotsFrameDelay}).
+ * {@link pulseFrameDelay}).
  */
-const THINKING_DOTS_FRAMES = ["✻", "✼", "❉", "❊", "✺", "✹", "✸", "✶"] as const;
+export const THINKING_DOTS_FRAMES = ["✻", "✼", "❉", "❊", "✺", "✹", "✸", "✶"] as const;
 /**
  * Pulse cadence bounds (ms). Each frame's dwell eases between these on a
  * raised-cosine "breath" — quickest at the cycle start, slowest at its midpoint —
@@ -139,6 +139,14 @@ const THINKING_DOTS_FRAMES = ["✻", "✼", "❉", "❊", "✺", "✹", "✸", "
  */
 const THINKING_DOTS_FRAME_MS_MIN = 70;
 const THINKING_DOTS_FRAME_MS_MAX = 230;
+
+/** Eased dwell (ms) for pulse frame `frame`: a raised cosine over the 8-frame
+ *  cycle, continuous across the wrap, so the rotation breathes rather than
+ *  advancing at a fixed interval. Shared by the Thinking and Working pulses. */
+export function pulseFrameDelay(frame: number): number {
+	const phase = (1 - Math.cos((2 * Math.PI * frame) / THINKING_DOTS_FRAMES.length)) / 2;
+	return THINKING_DOTS_FRAME_MS_MIN + (THINKING_DOTS_FRAME_MS_MAX - THINKING_DOTS_FRAME_MS_MIN) * phase;
+}
 
 /** Rolling window (ms) over which streaming-rate observations are averaged. */
 const SPEED_WINDOW_MS = 3000;
@@ -587,26 +595,37 @@ export class AssistantMessageComponent extends Container {
 	}
 
 	/**
-	 * Content index of the thinking block the model is producing right now:
-	 * the block is still streaming (not finalized), no tool call has started,
-	 * and the tail visible block is thinking. Undefined otherwise.
+	 * What this block is producing right now and at which content index: the
+	 * block is still streaming (not finalized), no tool call has started, and the
+	 * tail visible block is thinking or reply text. Undefined otherwise.
 	 */
-	#thinkingTailIndex(message: AssistantMessage): number | undefined {
+	#streamingTail(message: AssistantMessage): { kind: "text" | "thinking"; index: number } | undefined {
 		if (this.#transcriptBlockFinalized) return undefined;
-		let tail: "text" | "thinking" | undefined;
-		let tailIndex = -1;
+		let tail: { kind: "text" | "thinking"; index: number } | undefined;
 		for (let index = 0; index < message.content.length; index++) {
 			const content = message.content[index]!;
 			if (content.type === "toolCall") return undefined;
-			if (content.type === "text" && canonicalizeMessage(content.text)) {
-				tail = "text";
-				tailIndex = index;
-			} else if (content.type === "thinking" && canonicalizeMessage(content.thinking)) {
-				tail = "thinking";
-				tailIndex = index;
+			if (content.type === "text" && canonicalizeMessage(content.text)) tail = { kind: "text", index };
+			else if (content.type === "thinking" && canonicalizeMessage(content.thinking)) {
+				tail = { kind: "thinking", index };
 			}
 		}
-		return tail === "thinking" ? tailIndex : undefined;
+		return tail;
+	}
+
+	/** Content index of the thinking block the model is producing right now, if any. */
+	#thinkingTailIndex(message: AssistantMessage): number | undefined {
+		const tail = this.#streamingTail(message);
+		return tail?.kind === "thinking" ? tail.index : undefined;
+	}
+
+	/**
+	 * Whether the model is visibly producing this block right now (thinking or
+	 * reply text). False once it is finalized or a tool call has started, which is
+	 * when the hidden-activity Working pulse takes over.
+	 */
+	isStreamingProse(): boolean {
+		return this.#displayedMessage !== undefined && this.#streamingTail(this.#displayedMessage) !== undefined;
 	}
 
 	#thinkingDotsLabel(): string {
@@ -641,18 +660,10 @@ export class AssistantMessageComponent extends Container {
 		this.#scheduleThinkingFrame();
 	}
 
-	/** Eased dwell (ms) for the current pulse frame: a raised cosine over the
-	 *  8-frame cycle, continuous across the wrap, so the rotation breathes rather
-	 *  than advancing at a fixed interval. */
-	#thinkingDotsFrameDelay(): number {
-		const phase = (1 - Math.cos((2 * Math.PI * this.#thinkingDotsFrame) / THINKING_DOTS_FRAMES.length)) / 2;
-		return THINKING_DOTS_FRAME_MS_MIN + (THINKING_DOTS_FRAME_MS_MAX - THINKING_DOTS_FRAME_MS_MIN) * phase;
-	}
-
 	/** Self-rescheduling timeout (not a fixed interval) so each frame can pick its
 	 *  own eased dwell. */
 	#scheduleThinkingFrame(): void {
-		this.#thinkingDotsTimer = setTimeout(() => this.#advanceThinkingDots(), this.#thinkingDotsFrameDelay());
+		this.#thinkingDotsTimer = setTimeout(() => this.#advanceThinkingDots(), pulseFrameDelay(this.#thinkingDotsFrame));
 		this.#thinkingDotsTimer.unref?.();
 	}
 

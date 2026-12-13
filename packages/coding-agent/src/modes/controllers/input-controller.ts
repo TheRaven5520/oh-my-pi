@@ -3170,6 +3170,7 @@ export class InputController {
 			}
 		}
 		this.ctx.chatContainer.setToolDisplayState(state);
+		this.ctx.syncWorkingPulse();
 		if (state !== "verbose") this.ctx.ui.clearInlineImages();
 		// Rebuild retired history, retaining the editor, focus and mounted components.
 		this.ctx.chatContainer.resetStableEmission();

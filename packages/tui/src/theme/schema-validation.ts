@@ -14,6 +14,7 @@ const themeColorsSchema = type({
 	dim: "string | number",
 	text: "string | number",
 	thinkingText: "string | number",
+	"workingText?": "string | number",
 	selectedBg: "string | number",
 	userMessageBg: "string | number",
 	"toolExpandedBg?": "string | number",

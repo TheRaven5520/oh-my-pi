@@ -238,6 +238,7 @@ export function createInteractiveModeContext(overrides: ContextOverrides = {}): 
 		initialChatRendered: true,
 		toolOutputExpanded: false,
 		toolDisplayState: "verbose",
+		syncWorkingPulse: vi.fn(),
 		hideThinkingBlock: false,
 		get effectiveHideThinkingBlock() {
 			return this.hideThinkingBlock;

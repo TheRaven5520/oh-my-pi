@@ -473,6 +473,7 @@ describe("Central slash commands through private IPC and the composer's submit p
 			editorContainer,
 			ui,
 			toolDisplayState: "claude",
+			syncWorkingPulse() {},
 			toolOutputExpanded: false,
 			chatContainer: Object.assign(new Container(), {
 				setToolDisplayState() {},

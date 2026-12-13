@@ -14,6 +14,9 @@ import {
 	type SymbolPreset,
 } from "./symbols";
 
+/** Claude's brand orange, the default `workingText`. */
+const CLAUDE_ORANGE = "#d77757";
+
 // ============================================================================
 // Theme Class
 // ============================================================================
@@ -208,6 +211,9 @@ export class Theme {
 		this.#hexFgColors.mdTableHeader ??= this.#hexFgColors.text;
 		this.#fgColors.mdBold ??= "\x1b[39m";
 		this.#hexFgColors.mdBold ??= this.#hexFgColors.text;
+		// The Working pulse is the Claude orange in every theme that does not set its own.
+		this.#fgColors.workingText ??= fgAnsi(CLAUDE_ORANGE, mode);
+		this.#hexFgColors.workingText ??= CLAUDE_ORANGE;
 		this.#bgColors = {} as Record<ThemeBg, string>;
 		this.#hexBgColors = {} as Record<ThemeBg, string>;
 		for (const [key, value] of Object.entries(bgColors) as [ThemeBg, string | number][]) {

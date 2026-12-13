@@ -999,6 +999,7 @@ export class EventController {
 		// state changes rather than event volume (issue #4353).
 		const run = this.#handlers[event.type] as (e: AgentSessionEvent) => Promise<void>;
 		await run(event);
+		this.ctx.syncWorkingPulse();
 	}
 
 	#setTerminalProgress(active: boolean): void {

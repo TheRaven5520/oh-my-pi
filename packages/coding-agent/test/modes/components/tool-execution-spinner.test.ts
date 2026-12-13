@@ -386,6 +386,7 @@ describe("ToolExecutionComponent live preview spinners", () => {
 				lastAssistantUsage: undefined,
 				initialChatRendered: true,
 				toolDisplayState: "verbose",
+				syncWorkingPulse: () => {},
 				loadingAnimation: undefined,
 				statusLine: {
 					setCollabStatus: () => {},
@@ -581,6 +582,7 @@ describe("ToolExecutionComponent live preview spinners", () => {
 				lastAssistantUsage: undefined,
 				initialChatRendered: true,
 				toolDisplayState: "verbose",
+				syncWorkingPulse: () => {},
 				loadingAnimation: undefined,
 				statusLine: {
 					setCollabStatus: () => {},
@@ -767,6 +769,7 @@ describe("ToolExecutionComponent live preview spinners", () => {
 				lastAssistantUsage: undefined,
 				initialChatRendered: true,
 				toolDisplayState: "verbose",
+				syncWorkingPulse: () => {},
 				loadingAnimation: undefined,
 				statusLine: {
 					setCollabStatus: () => {},

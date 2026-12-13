@@ -1,6 +1,7 @@
 # Changelog
 
 ## [Unreleased]
+- With tool activity hidden (Ctrl+O `hidden`), a running turn always shows what it is doing where the hidden Thinking pulse sits: the same starburst in Claude orange with the running tool's intent and its elapsed time while tools run, and Thinking while the model reasons. It disappears when the turn ends.
 - A message from a parent agent that is steered into a running turn now shows as an IRC card (sender and body) instead of a user message containing the raw `[Wait interrupted by message]` template, live and when a session is reopened.
 - `/background [--name <name>] "<input>"` sends the input to a persistent background chat (`background-<name>`, or `background`) shown in the agents panel, creating it from the current chat on first use and steering it when it is mid-turn. It works unattended, can `read history://Main` and message main for context, and posts nothing into the main chat when done. Like `/fork`, it closes when the main session changes.
 - `/login` copies the full sign-in link to the clipboard (OSC 52, works over SSH) when the dialog opens, so it no longer has to be selected across wrapped rows, where stray spaces broke the link.

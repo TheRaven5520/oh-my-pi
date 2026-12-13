@@ -19,6 +19,7 @@ describe("InputController tool display state", () => {
 		const resetDisplay = vi.fn();
 		const ctx = {
 			toolDisplayState: "hidden",
+			syncWorkingPulse: vi.fn(),
 			toolOutputExpanded: false,
 			hideThinkingBlock: true,
 			settings: Settings.isolated(),
@@ -76,6 +77,7 @@ describe("global tool expansion history refill", () => {
 		const controller = new InputController({
 			toolOutputExpanded: false,
 			toolDisplayState: "claude",
+			syncWorkingPulse: vi.fn(),
 			settings: Settings.isolated(),
 			chatContainer: transcript,
 			pendingMessagesContainer: new Container(),
@@ -126,6 +128,7 @@ describe("InputController tool activity visibility", () => {
 		const setToolDisplayState = vi.fn();
 		const ctx = {
 			toolDisplayState: "verbose",
+			syncWorkingPulse: vi.fn(),
 			toolOutputExpanded: true,
 			settings,
 			chatContainer: { children, clear, addChild, setToolDisplayState, resetStableEmission: vi.fn() },
