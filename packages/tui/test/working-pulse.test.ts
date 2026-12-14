@@ -13,18 +13,17 @@ describe("WorkingPulseComponent", () => {
 		vi.useRealTimers();
 	});
 
-	it("draws a blank row then the running intent in the working color with the elapsed time after it, and no dot separator", () => {
-		const pulse = new WorkingPulseComponent({ requestRender: vi.fn() } as unknown as TUI, "Reading model settings");
+	it("keeps the pulse and clock on one line below the transcript gap", () => {
+		const pulse = new WorkingPulseComponent({ requestRender: vi.fn() } as unknown as TUI, "Read");
 		try {
 			const rows = pulse.render(80);
 			// The transcript's block gap, as above the Thinking pulse.
 			expect(rows[0]).toBe("");
 			const raw = rows.join("\n");
 			const plain = Bun.stripANSI(raw);
-			expect(plain).toMatch(/^\n[✻✼❉❊✺✹✸✶] Reading model settings {2}1s\s*$/);
+			expect(plain).toMatch(/^\n[✻✼❉❊✺✹✸✶] Read {2}1s\s*$/);
 			expect(plain).not.toContain("·");
-			// The starburst and intent carry `workingText`, the same color the theme resolves.
-			expect(raw).toContain(theme.fg("workingText", `${THINKING_DOTS_FRAMES[0]} Reading model settings`));
+			expect(raw).toContain(theme.fg("workingText", `${THINKING_DOTS_FRAMES[0]} Read`));
 		} finally {
 			pulse.dispose();
 		}
@@ -48,14 +47,17 @@ describe("WorkingPulseComponent", () => {
 		expect(requestRender).not.toHaveBeenCalled();
 	});
 
-	it("follows the running tool as its intent changes", () => {
+	it("changes tools without restarting the elapsed clock or redrawing an unchanged label", () => {
+		vi.useFakeTimers();
 		const requestRender = vi.fn();
 		const pulse = new WorkingPulseComponent({ requestRender } as unknown as TUI, "Working");
 		try {
-			pulse.setLabel("Running tests");
-			expect(Bun.stripANSI(pulse.render(80).join(""))).toContain("Running tests");
+			vi.advanceTimersByTime(3_000);
+			requestRender.mockClear();
+			pulse.setLabel("Bash");
+			expect(Bun.stripANSI(pulse.render(80).join(""))).toContain("Bash  3s");
 			expect(requestRender).toHaveBeenCalledTimes(1);
-			pulse.setLabel("Running tests");
+			pulse.setLabel("Bash");
 			expect(requestRender).toHaveBeenCalledTimes(1);
 		} finally {
 			pulse.dispose();

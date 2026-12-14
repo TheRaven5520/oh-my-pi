@@ -497,10 +497,6 @@ const JUDGMENT_BATCH_PROGRESS_RETAIN_MS = 1_000;
 /** Startup emits several status-bar changes within a second; persist only the settled one. */
 const COMPOSER_STATUS_PERSIST_DELAY_MS = 1_000;
 const DEFAULT_WORKING_MESSAGE = "Working…";
-/** The Working pulse's label: the working message without the trailing ellipsis, as "Thinking" has none. */
-function workingPulseLabel(message: string): string {
-	return message.replace(/(?:…|\.{3})$/, "");
-}
 /** Native working-message shimmer under a session accent: the hue itself is the terminal's `accent`. */
 const NATIVE_ACCENT_SHIMMER: ShimmerPalette = { low: "dim", mid: "accent", high: "accent", bold: true };
 
@@ -8361,7 +8357,6 @@ export class InteractiveMode implements InteractiveModeContext {
 			if (this.loadingAnimation) {
 				this.loadingAnimation.setMessage(DEFAULT_WORKING_MESSAGE);
 				this.#workingMessage = DEFAULT_WORKING_MESSAGE;
-				this.#workingPulse?.setLabel(workingPulseLabel(DEFAULT_WORKING_MESSAGE));
 			}
 			return;
 		}
@@ -8369,11 +8364,27 @@ export class InteractiveMode implements InteractiveModeContext {
 		if (this.loadingAnimation) {
 			this.loadingAnimation.setMessage(message);
 			this.#workingMessage = message;
-			this.#workingPulse?.setLabel(workingPulseLabel(message));
 			return;
 		}
 
 		this.#pendingWorkingMessage = message;
+	}
+
+	/** Only executing calls count: streamed arguments and parked background tasks aren't active tools. */
+	#workingPulseLabel(): string {
+		const session = this.viewSession;
+		const { pendingToolCalls, streamMessage } = session.agent.state;
+		if (!pendingToolCalls.size) return "Working";
+		const assistant =
+			streamMessage?.role === "assistant"
+				? streamMessage
+				: session.messages.findLast(message => message.role === "assistant");
+		for (const block of assistant?.content ?? []) {
+			if (block.type === "toolCall" && pendingToolCalls.has(block.id)) {
+				return session.getToolByName(block.name)?.label || block.name || "Working";
+			}
+		}
+		return "Working";
 	}
 
 	/**
@@ -8387,9 +8398,13 @@ export class InteractiveMode implements InteractiveModeContext {
 			this.toolDisplayState === "hidden" &&
 			this.viewSession.isStreaming &&
 			!this.streamingComponent?.isStreamingProse();
-		if (show === (this.#workingPulse !== undefined)) return;
+		if (this.#workingPulse && show) {
+			this.#workingPulse.setLabel(this.#workingPulseLabel());
+			return;
+		}
+		if (!this.#workingPulse && !show) return;
 		if (show) {
-			this.#workingPulse = new WorkingPulseComponent(this.ui, workingPulseLabel(this.#workingMessage));
+			this.#workingPulse = new WorkingPulseComponent(this.ui, this.#workingPulseLabel());
 			this.#workingPulseContainer.addChild(this.#workingPulse);
 		} else {
 			this.#workingPulse?.dispose();

@@ -42,7 +42,7 @@ All tokens below are required in `colors` except `thinkingMax`, `toolExpandedBg`
 
 ### Core text and borders (11)
 
-`accent`, `border`, `borderAccent`, `borderMuted`, `success`, `error`, `warning`, `muted`, `dim`, `text`, `thinkingText`, optional `workingText` (the Working pulse shown while tools run with tool activity hidden)
+`accent`, `border`, `borderAccent`, `borderMuted`, `success`, `error`, `warning`, `muted`, `dim`, `text`, `thinkingText`, optional `workingText` (the pulse showing `Working` or the active tool name when tool activity is hidden)
 
 ### Background blocks (8)
 
