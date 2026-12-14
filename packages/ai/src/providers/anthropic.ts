@@ -88,6 +88,7 @@ import { notifyProviderResponse } from "../utils/provider-response";
 import { getHeadersFromError, getRetryAfterMsFromHeaders } from "../utils/retry-after";
 import { COMBINATOR_KEYS, NO_STRICT, toolWireSchema } from "../utils/schema";
 import { spillToDescription } from "../utils/schema/spill";
+import { stamp } from "../utils/schema/stamps";
 import { createSdkStreamRequestOptions } from "../utils/sdk-stream-timeout";
 import {
 	applyProviderReportedSpeed,
@@ -5620,11 +5621,30 @@ function hasAnthropicStrictIncompatibleKeyword(schema: unknown, seen = new Set<o
 	return Object.values(schema).some(value => hasAnthropicStrictIncompatibleKeyword(value, seen));
 }
 
+type AnthropicStrictSchemaResult = { schema: Record<string, unknown>; optionalCount: number; unionCount: number };
+
+const kAnthropicBaseInputSchema = Symbol("omp.anthropic.base-input-schema");
+const kAnthropicStrictSchemas = Symbol("omp.anthropic.strict-schemas");
+const kAnthropicStrictIncompatible = Symbol("omp.anthropic.strict-incompatible");
+
+/**
+ * Memoized per base schema and remaining budget: the result depends only on
+ * those, and the base schema is itself memoized per wire schema, so a stable
+ * tool list reuses the same strict schema on every request. Results are
+ * shared and never mutated.
+ */
 function normalizeAnthropicStrictSchema(
 	schema: Record<string, unknown>,
 	optionalRemaining: number,
 	unionRemaining: number,
-): { schema: Record<string, unknown>; optionalCount: number; unionCount: number } | undefined {
+): AnthropicStrictSchemaResult | undefined {
+	const results = stamp(
+		schema,
+		kAnthropicStrictSchemas,
+		() => new Map<string, AnthropicStrictSchemaResult | undefined>(),
+	);
+	const key = `${optionalRemaining}:${unionRemaining}`;
+	if (results.has(key)) return results.get(key);
 	const budget: AnthropicStrictBudget = {
 		optionalRemaining,
 		unionRemaining,
@@ -5632,20 +5652,28 @@ function normalizeAnthropicStrictSchema(
 		unionCount: 0,
 	};
 	const normalized = normalizeAnthropicStrictSchemaNode(schema, budget, new WeakMap());
-	if (!isRecord(normalized)) return undefined;
-	return { schema: normalized, optionalCount: budget.optionalCount, unionCount: budget.unionCount };
+	const result = isRecord(normalized)
+		? { schema: normalized, optionalCount: budget.optionalCount, unionCount: budget.unionCount }
+		: undefined;
+	results.set(key, result);
+	return result;
 }
 
+/** Memoized per wire schema (immutable, itself memoized per tool schema); the result is shared and never mutated. */
 function buildAnthropicBaseToolInputSchema(tool: Tool): Record<string, unknown> {
-	const jsonSchema = toolWireSchema(tool);
-	return normalizeAnthropicToolSchema({
-		...jsonSchema,
-		type: "object",
-		properties: isRecord(jsonSchema.properties) ? jsonSchema.properties : {},
-		required: Array.isArray(jsonSchema.required)
-			? jsonSchema.required.filter((entry): entry is string => typeof entry === "string")
-			: [],
-	}) as Record<string, unknown>;
+	return stamp(
+		toolWireSchema(tool),
+		kAnthropicBaseInputSchema,
+		jsonSchema =>
+			normalizeAnthropicToolSchema({
+				...jsonSchema,
+				type: "object",
+				properties: isRecord(jsonSchema.properties) ? jsonSchema.properties : {},
+				required: Array.isArray(jsonSchema.required)
+					? jsonSchema.required.filter((entry): entry is string => typeof entry === "string")
+					: [],
+			}) as Record<string, unknown>,
+	);
 }
 
 function buildAnthropicToolSchemaPlans(tools: Tool[], disableStrictTools = false): AnthropicToolSchemaPlan[] {
@@ -5658,7 +5686,7 @@ function buildAnthropicToolSchemaPlans(tools: Tool[], disableStrictTools = false
 	const candidateIndexes = tools.flatMap((tool, index) => {
 		if (!ANTHROPIC_STRICT_TOOL_ALLOWLIST.has(tool.name)) return [];
 		if (tool.strict === false) return [];
-		if (hasAnthropicStrictIncompatibleKeyword(toolWireSchema(tool))) return [];
+		if (stamp(toolWireSchema(tool), kAnthropicStrictIncompatible, hasAnthropicStrictIncompatibleKeyword)) return [];
 		return [index];
 	});
 

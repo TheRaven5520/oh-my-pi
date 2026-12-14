@@ -14,6 +14,8 @@
  * so OpenAI/Azure/Codex keep valid object-root unions.
  */
 
+import { stamp } from "./stamps";
+
 export interface FindStrictToolSchemaViolationOptions {
 	/** Reject leftover object-root unions; xAI (paid + OAuth) 400s the whole turn when they remain. */
 	rejectRootObjectUnion?: boolean;
@@ -75,19 +77,37 @@ const CHILD_SCHEMA_KEYS = [
 ] as const;
 const CHILD_ARRAY_KEYS = ["anyOf", "oneOf", "allOf", "prefixItems"] as const;
 
+const kViolation = Symbol("omp.schema.strict-violation");
+const kRootUnionViolation = Symbol("omp.schema.strict-violation.root-union");
+
 /**
  * Walk a tool parameter schema for OpenAI-strict `enum`/`const`-vs-`type`
  * contradictions. Returns a JSON-pointer-ish path to the first offending node,
  * or `null` when the schema is safe to emit.
+ *
+ * A root (`path === "#"`) scan is memoized per schema object and option set:
+ * providers pass the memoized, immutable wire schemas, so each tool is scanned
+ * once rather than on every request.
  */
 export function findStrictToolSchemaViolation(
 	schema: unknown,
 	path = "#",
 	options?: FindStrictToolSchemaViolationOptions,
 ): string | null {
+	if (path !== "#" || typeof schema !== "object" || schema === null) return findViolation(schema, path, options);
+	return stamp(schema, options?.rejectRootObjectUnion ? kRootUnionViolation : kViolation, root =>
+		findViolation(root, path, options),
+	);
+}
+
+function findViolation(
+	schema: unknown,
+	path: string,
+	options: FindStrictToolSchemaViolationOptions | undefined,
+): string | null {
 	if (Array.isArray(schema)) {
 		for (let i = 0; i < schema.length; i++) {
-			const hit = findStrictToolSchemaViolation(schema[i], `${path}/${i}`, options);
+			const hit = findViolation(schema[i], `${path}/${i}`, options);
 			if (hit) return hit;
 		}
 		return null;
@@ -129,21 +149,21 @@ export function findStrictToolSchemaViolation(
 		const sub = node[key];
 		if (sub && typeof sub === "object" && !Array.isArray(sub)) {
 			for (const k of Object.keys(sub as JsonRecord)) {
-				const hit = findStrictToolSchemaViolation((sub as JsonRecord)[k], `${path}/${key}/${k}`, options);
+				const hit = findViolation((sub as JsonRecord)[k], `${path}/${key}/${k}`, options);
 				if (hit) return hit;
 			}
 		}
 	}
 	for (const key of CHILD_SCHEMA_KEYS) {
 		if (key in node) {
-			const hit = findStrictToolSchemaViolation(node[key], `${path}/${key}`, options);
+			const hit = findViolation(node[key], `${path}/${key}`, options);
 			if (hit) return hit;
 		}
 	}
 	for (const key of CHILD_ARRAY_KEYS) {
 		const arr = node[key];
 		if (Array.isArray(arr)) {
-			const hit = findStrictToolSchemaViolation(arr, `${path}/${key}`, options);
+			const hit = findViolation(arr, `${path}/${key}`, options);
 			if (hit) return hit;
 		}
 	}
