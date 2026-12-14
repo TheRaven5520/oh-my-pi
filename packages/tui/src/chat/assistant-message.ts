@@ -26,6 +26,7 @@ import { formatErrorBlock } from "../chrome/error-block";
 import { type ServedModelMismatch, ServedModelMarkerComponent } from "./served-model-marker";
 import { isReactionTarget, type ReactionSplit, type ReactionTarget, splitReaction } from "./reaction";
 import { isRowPrefix, type TranscriptStableRow, trimBlankEdges } from "../chrome/transcript-container";
+import { isToolActivityComponent } from "../chrome/tool-activity";
 import { formatTurnUsage, type TurnUsageSummary } from "../overlays/usage-row";
 import { TranscriptMarkdown, transcriptContent } from "./transcript-content";
 
@@ -48,7 +49,43 @@ function thoughtLabel(clock: { start: number; end?: number } | undefined): strin
 
 type ThinkingContentBlock = Extract<AssistantMessage["content"][number], { type: "thinking" }>;
 type DisplayThinkingContentBlock = ThinkingContentBlock & { rawThinking?: string };
-type StablePartKind = "thinking" | "text";
+type ReplyState = "initial" | "speaking" | "interrupted";
+
+function hasReasoning(block: DisplayThinkingContentBlock): boolean {
+	return !!(block.thinkingSignature || block.itemId || canonicalizeMessage(block.rawThinking ?? block.thinking));
+}
+
+/** Replace the existing two-column gutter, never the Markdown source or an image placement. */
+function markResumption(rows: readonly string[]): readonly string[] {
+	const first = rows.findIndex(row => row.startsWith("  ") && !TERMINAL.isImageLine(row) && Bun.stripANSI(row).trim());
+	if (first < 0) return rows;
+	const result = rows.slice();
+	const arrow = theme.bold(theme.fgOnBg("accent", "selectedBg", "↳"));
+	result[first] = theme.bgFill("selectedBg", `${arrow} ${rows[first]!.slice(2)}`);
+	return result;
+}
+
+class ResumedProse extends Container {
+	#source?: readonly string[];
+	#marked: readonly string[] = [];
+
+	override render(width: number): readonly string[] {
+		const rows = this.children[0]!.render(width);
+		if (rows !== this.#source) {
+			this.#source = rows;
+			this.#marked = markResumption(rows);
+		}
+		return this.#marked;
+	}
+
+	override invalidate(): void {
+		super.invalidate();
+		this.#source = undefined;
+		this.#marked = [];
+	}
+}
+
+type StablePartKind = "thinking" | "text" | "resumed";
 type StablePart = { kind: StablePartKind; text: string } | { kind: "spacer" };
 
 /**
@@ -412,27 +449,34 @@ export class AssistantMessageComponent extends Container {
 		}
 	}
 
-	/**
-	 * Choose the block this reply reacts to from the transcript it is about to
-	 * join: the nearest preceding reaction-capable block (the user's bubble),
-	 * looking past turn attachments such as file mentions or injected notices
-	 * but never past an earlier reply — a continuation after tool calls has
-	 * nothing to react to. Call before adding this component. An
-	 * already-resolved reaction is re-applied, and a message rendered verbatim
-	 * for lack of a target is re-rendered with its reaction stripped.
-	 */
-	pickReactionTarget(transcript: readonly Component[]): void {
+	// Carry only the last prose boundary through tool-only or thinking-only segments.
+	#incoming: ReplyState = "initial";
+	#outgoing: ReplyState = "initial";
+
+	/** Bind before insertion, including on replay. A new prompt resets the reply and owns its reaction. */
+	bindTranscript(transcript: readonly Component[], afterTool = false): void {
 		this.#reactionTarget = undefined;
+		let incoming: ReplyState = "initial";
 		for (let index = transcript.length - 1; index >= 0; index--) {
 			const block = transcript[index]!;
 			if (isReactionTarget(block)) {
 				this.#reactionTarget = block;
 				break;
 			}
-			if (block instanceof AssistantMessageComponent) break;
+			if (block instanceof AssistantMessageComponent) {
+				incoming = afterTool && block.#outgoing === "speaking" ? "interrupted" : block.#outgoing;
+				break;
+			}
+			afterTool ||= isToolActivityComponent(block);
+		}
+		const changed = this.#incoming !== incoming;
+		if (changed) {
+			this.#incoming = this.#outgoing = incoming;
+			this.#fastPathKey = undefined;
+			this.resetTranscriptStableRows();
 		}
 		if (this.#reaction !== undefined) this.#reactionTarget?.setReaction(this.#reaction);
-		if (this.#lastMessage && this.#openingText(this.#lastMessage)?.split.emoji !== undefined) {
+		if (this.#lastMessage && (changed || this.#openingText(this.#lastMessage)?.split.emoji !== undefined)) {
 			this.updateContent(this.#lastMessage, { transient: this.#lastUpdateTransient });
 		}
 	}
@@ -1141,7 +1185,9 @@ export class AssistantMessageComponent extends Container {
 		let itemIndex = 0;
 		for (const child of this.#contentContainer.children) {
 			const item = items[itemIndex];
-			if (item?.md === child) {
+			const resumed = child instanceof ResumedProse;
+			if (item && item.md === (resumed ? child.children[0] : child)) {
+				const kind = resumed ? "resumed" : item.blockType;
 				if (item.blockType === "thinking") break;
 				if (itemIndex === items.length - 1) {
 					// Streaming child: publish Markdown's frozen prefix, and only
@@ -1151,13 +1197,13 @@ export class AssistantMessageComponent extends Container {
 					const raw = item.md.getLastRenderStableText();
 					const frozen = raw.trim();
 					if (frozen.length > 0 && /\S/.test(item.lastText.slice(raw.length))) {
-						parts.push({ kind: item.blockType, text: frozen });
+						parts.push({ kind, text: frozen });
 					}
 					break;
 				}
 				// Closed child: only the streaming tail may mutate in place, so
 				// everything before it is final.
-				parts.push({ kind: item.blockType, text: item.lastText });
+				parts.push({ kind, text: item.lastText });
 				itemIndex++;
 				continue;
 			}
@@ -1204,6 +1250,7 @@ export class AssistantMessageComponent extends Container {
 				partRows = cached.rows;
 			} else {
 				partRows = this.#renderStablePart(index, part.kind, text, width, closed ? undefined : role);
+				if (part.kind === "resumed") partRows = markResumption(partRows);
 				if (closed) ledger.parts[index] = { kind: part.kind, text, rows: partRows };
 			}
 			for (const row of partRows) rows.push(row);
@@ -1242,7 +1289,7 @@ export class AssistantMessageComponent extends Container {
 
 	/** Constructor args mirror the live child Markdown so stable rows prefix the block render. */
 	#createStableMarkdown(kind: StablePartKind, text: string): Markdown {
-		return kind === "text"
+		return kind !== "thinking"
 			? new TranscriptMarkdown(
 					text,
 					0,
@@ -1510,6 +1557,7 @@ export class AssistantMessageComponent extends Container {
 			if (content.type === "text") {
 				parts.push(canonicalizeMessage(content.text) ? "T1" : "T0");
 			} else if (content.type === "thinking") {
+				if (hasReasoning(content)) parts.push("reasoning-gap");
 				if (this.#hideThinkingBlock) {
 					// Match the pulse's empty/nonempty transition without formatting hidden text.
 					parts.push(canonicalizeMessage(content.thinking) ? "KH" : "K0");
@@ -1690,14 +1738,30 @@ export class AssistantMessageComponent extends Container {
 		// Render content in order
 		let thinkingIndex = 0;
 		let hasRenderedContent = false;
+		this.#outgoing = this.#incoming;
 		for (let i = 0; i < message.content.length; i++) {
 			const content = message.content[i];
+			if (
+				this.#outgoing === "speaking" &&
+				(content.type === "toolCall" ||
+					content.type === "redactedThinking" ||
+					(content.type === "thinking" && hasReasoning(content)))
+			) {
+				this.#outgoing = "interrupted";
+			}
 			if (content.type === "text" && canonicalizeMessage(content.text)) {
 				// Set paddingY=0 to avoid extra spacing before tool executions
 				const trimmed = content.text.trim();
 				const mdOptions = this.#textColorTransform ? { color: this.#textColorTransform } : undefined;
 				const md = new TranscriptMarkdown(trimmed, 0, 0, this.#getProseTheme(), mdOptions, 0, this.#imageBudget);
-				this.#contentContainer.addChild(md);
+				if (this.#outgoing === "interrupted") {
+					const resumed = new ResumedProse();
+					resumed.addChild(md);
+					this.#contentContainer.addChild(resumed);
+				} else {
+					this.#contentContainer.addChild(md);
+				}
+				this.#outgoing = "speaking";
 				this.#emergencyText = md;
 				captureItems?.push({ md, contentIndex: i, blockType: "text", lastText: trimmed });
 				hasRenderedContent = true;

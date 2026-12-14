@@ -56,6 +56,12 @@ current width; open Markdown and the current partial suffix remain mutable. Unde
 only the current logical head can emit enough stable rows to relieve overflow without finalizing. Final
 retirement writes only its un-emitted suffix.
 
+When assistant text resumes after reasoning or tool activity in the same turn,
+the terminal paints `↳` in the gutter and tints just the first resumed row.
+Hidden activity still counts. The first answer after a prompt, wrapped rows,
+and uninterrupted paragraphs stay plain. Live and retired rows use the same
+marker; it never becomes part of the saved Markdown.
+
 ## 2. Rendering a frame
 
 For every frame the TUI:

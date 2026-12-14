@@ -760,6 +760,7 @@ export class EventController {
 		}
 		if (!assistantHasVisibleContent(segment)) return undefined;
 		const component = createAssistantMessageComponent(this.ctx, undefined, linkTargets);
+		component.bindTranscript(this.ctx.chatContainer.children, true);
 		component.updateContent(segment, opts);
 		this.#postToolAssistantComponents.set(toolCallId, component);
 		if (!this.#insertAfterTranscriptComponent(this.#toolTimelineComponents.get(toolCallId), component)) {
@@ -1298,7 +1299,7 @@ export class EventController {
 			this.#streamedToolCallIdByIndex.clear();
 			this.ctx.streamingComponent = createAssistantMessageComponent(this.ctx);
 			this.ctx.streamingMessage = event.message;
-			this.ctx.streamingComponent.pickReactionTarget(this.ctx.chatContainer.children);
+			this.ctx.streamingComponent.bindTranscript(this.ctx.chatContainer.children);
 			this.ctx.chatContainer.addChild(this.ctx.streamingComponent);
 			this.ctx.chatContainer.stampBlockTime(this.ctx.streamingComponent, event.message.timestamp);
 			const timeline = splitAssistantMessageToolTimeline(this.ctx.streamingMessage);

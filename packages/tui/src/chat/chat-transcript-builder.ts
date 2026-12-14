@@ -440,7 +440,7 @@ export class ChatTranscriptBuilder {
 		assistantComponent.setImagesVisible(displayPreferences.showImages);
 		assistantComponent.setToolResultImagesVisible(this.toolDisplayState === "verbose");
 		this.#trackExpandable(assistantComponent);
-		assistantComponent.pickReactionTarget(this.container.children);
+		assistantComponent.bindTranscript(this.container.children);
 		this.container.addChild(assistantComponent);
 		let lastAssistantComponent = assistantComponent;
 
@@ -477,6 +477,7 @@ export class ChatTranscriptBuilder {
 			component.setImagesVisible(displayPreferences.showImages);
 			component.setToolResultImagesVisible(this.toolDisplayState === "verbose");
 			this.#trackExpandable(component);
+			component.bindTranscript(this.container.children, true);
 			this.container.addChild(component);
 			lastAssistantComponent = component;
 		};

@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 ### Added
+- The terminal marks the first line of a reply that resumes after thinking or tools with a tinted background and `↳`, even when the activity is hidden.
 - `StatusLineComponent.reloadSettings(overrides?)` re-reads the host's saved status-line settings (with optional preview overrides); `overlays/fullscreen` adds `showFullscreenOverlay(ui, component, anchor?)` and `FULLSCREEN_OVERLAY_OPTIONS` for alternate-screen modals.
 - Added the optional `workingText` theme color for the Working pulse; themes that omit it use the Claude orange `#d77757`, and `dark-claude` maps it to its accent.
 - Central focus: `Enter` on the empty composer answers a new choice question's highlighted option without first moving into the card, once the card has been on screen 1 s and no key came in the second before; an `Enter` as the card appears, a double press, a free-text question, or a question the keyboard has already been in stays the composer's. The new-question marker reads `Enter or ↓ to answer`.

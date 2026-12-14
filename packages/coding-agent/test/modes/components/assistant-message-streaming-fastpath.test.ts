@@ -2,6 +2,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test
 import type { AssistantMessage } from "@oh-my-pi/pi-ai";
 import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { AssistantMessageComponent } from "@oh-my-pi/pi-tui/chat/assistant-message";
+import { UserMessageComponent } from "@oh-my-pi/pi-tui/chat/user-message";
+import { ToolActivityContainer } from "@oh-my-pi/pi-tui/chrome/tool-activity";
 import { getColorBlindMode, initTheme, setColorBlindMode } from "@oh-my-pi/pi-tui/theme";
 import { type Component, Container, Markdown } from "@oh-my-pi/pi-tui";
 
@@ -54,6 +56,42 @@ afterEach(() => {
 // the same message — at every step. If they ever diverge, the optimization
 // silently corrupts the transcript.
 describe("AssistantMessageComponent streaming fast path", () => {
+	it("marks only resumed prose, including frozen rows after a width change", () => {
+		const reply = new AssistantMessageComponent(undefined, true);
+		const content: AssistantMessage["content"] = [
+			{ type: "thinking", thinking: "Before the first output" },
+			{ type: "text", text: "Checking." },
+			{ type: "text", text: "Still continuous." },
+			{ type: "thinking", thinking: "" },
+			{ type: "text", text: "No work yet." },
+			{ type: "thinking", thinking: "Inspecting the result" },
+			{ type: "redactedThinking", data: "opaque" },
+			{ type: "text", text: "The **check** passed.\n\nAnother paragraph.\n\nPending" },
+		];
+		reply.updateContent(msg(content), { transient: true });
+		const rows = reply.render(W);
+		const marked = (rows: readonly string[]) =>
+			rows.map(row => Bun.stripANSI(row).trimEnd()).filter(row => row.startsWith("↳"));
+		expect(marked(rows)).toEqual(["↳ The check passed."]);
+		const count = reply.getTranscriptStableRows().length;
+		expect(marked(reply.renderTranscriptStableRows(count, 36))).toEqual(["↳ The check passed."]);
+		reply.markTranscriptBlockFinalized();
+		expect(marked(reply.render(36))).toEqual(["↳ The check passed."]);
+	});
+
+	it("carries an interruption across hidden tools but not across a new prompt", () => {
+		const intro = new AssistantMessageComponent(msg([{ type: "text", text: "Checking." }]));
+		const tool = new ToolActivityContainer(new Container());
+		tool.setToolActivityVisible(false);
+		const silent = new AssistantMessageComponent(msg([]));
+		silent.bindTranscript([intro, tool]);
+		const reply = new AssistantMessageComponent(msg([{ type: "text", text: "Done." }]));
+		reply.bindTranscript([intro, tool, silent]);
+		expect(Bun.stripANSI(reply.render(W)[0]!).trimEnd()).toBe("↳ Done.");
+		reply.bindTranscript([intro, tool, new UserMessageComponent("Another check"), tool]);
+		expect(Bun.stripANSI(reply.render(W)[0]!).trimEnd()).toBe("  Done.");
+	});
+
 	it("replays retired prose prefixes after cache eviction, reflow, and finalization", () => {
 		const component = new AssistantMessageComponent();
 		const widths = [36, W];

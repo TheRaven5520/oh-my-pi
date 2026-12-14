@@ -83,7 +83,7 @@ describe("agent reactions in the transcript", () => {
 		const user = new UserMessageComponent("ship it?");
 		transcript.addChild(user);
 		const reply = new AssistantMessageComponent();
-		reply.pickReactionTarget(transcript.children);
+		reply.bindTranscript(transcript.children);
 		transcript.addChild(reply);
 
 		reply.updateContent(msg("🚀"), { transient: true });
@@ -106,7 +106,7 @@ describe("agent reactions in the transcript", () => {
 		const user = new UserMessageComponent("hi");
 		transcript.addChild(user);
 		const reply = new AssistantMessageComponent();
-		reply.pickReactionTarget(transcript.children);
+		reply.bindTranscript(transcript.children);
 
 		reply.updateContent(msg("🇺"), { transient: true });
 		expect(plain(reply)).toBe("");
@@ -122,7 +122,7 @@ describe("agent reactions in the transcript", () => {
 		const user = new UserMessageComponent("hi");
 		transcript.addChild(user);
 		const reply = new AssistantMessageComponent();
-		reply.pickReactionTarget(transcript.children);
+		reply.bindTranscript(transcript.children);
 		reply.updateContent(msg("👍"));
 		expect(plain(reply)).toBe("");
 		expect(bubbleTopRow(user)).toEndWith("👍 ");
@@ -134,7 +134,7 @@ describe("agent reactions in the transcript", () => {
 		transcript.addChild(user);
 		transcript.addChild(new Text("file mention block"));
 		const reply = new AssistantMessageComponent(msg("✅ Done."));
-		reply.pickReactionTarget(transcript.children);
+		reply.bindTranscript(transcript.children);
 		expect(bubbleTopRow(user)).toEndWith("✅ ");
 		expect(plain(reply)).toBe("Done.");
 	});
@@ -146,7 +146,7 @@ describe("agent reactions in the transcript", () => {
 		expect(bubbleTopRow(user)).toStartWith("❯*use tabs");
 
 		const reply = new AssistantMessageComponent(msg("👍 On it."));
-		reply.pickReactionTarget(transcript.children);
+		reply.bindTranscript(transcript.children);
 		expect(bubbleTopRow(user)).toStartWith("❯*use tabs");
 		expect(bubbleTopRow(user)).toEndWith("👍 ");
 		expect(Bun.stringWidth(bubbleTopRow(user))).toBe(W);
@@ -159,7 +159,7 @@ describe("agent reactions in the transcript", () => {
 		transcript.addChild(new AssistantMessageComponent(msg("Running.")));
 		transcript.addChild(new Text("tool card"));
 		const continuation = new AssistantMessageComponent(msg("🎉 All green."));
-		continuation.pickReactionTarget(transcript.children);
+		continuation.bindTranscript(transcript.children);
 		expect(bubbleTopRow(user)).not.toContain("🎉");
 		expect(plain(continuation)).toBe("🎉 All green.");
 	});

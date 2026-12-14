@@ -380,7 +380,7 @@ export class UiHelpers {
 				if (cached !== assistantComponent) {
 					this.ctx.transcriptMessageComponents.set(message, assistantComponent);
 				}
-				assistantComponent.pickReactionTarget(this.ctx.chatContainer.children);
+				assistantComponent.bindTranscript(this.ctx.chatContainer.children);
 				this.ctx.chatContainer.addChild(assistantComponent);
 				break;
 			}
@@ -602,6 +602,7 @@ export class UiHelpers {
 						segment,
 						getAssistantMessageLinkTargets(this.ctx),
 					);
+					component.bindTranscript(this.ctx.chatContainer.children, true);
 					this.ctx.chatContainer.addChild(component);
 					// Text after a tool call streams once that call's result is in, and
 					// never after the reply finished; the reply's end bounds it. Only the
