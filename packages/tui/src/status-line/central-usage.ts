@@ -6,6 +6,7 @@ import {
 	isPooledUsageReport,
 	meterForLimit,
 	pooledWindowId,
+	statWindowClass,
 	summarizePooledUsage,
 } from "./pooled-usage";
 import { CLAUDE_COLORS, renderUsageGauge } from "./segments";
@@ -118,12 +119,9 @@ export function projectCentralUsage(
 	const headline = result.pooled ? summarizePooledUsage(scoped)?.get(provider) : undefined;
 	for (const stat of computeProviderWindowStats(scoped)) {
 		if (!stat.accounts) continue;
-		const short =
-			stat.durationMs !== undefined ? Math.abs(stat.durationMs - 18_000_000) <= 60_000 : stat.window === "5h";
-		const weekly =
-			stat.durationMs !== undefined
-				? Math.abs(stat.durationMs - 604_800_000) <= 60_000
-				: /^(7d|weekly)$/i.test(stat.window);
+		const windowClass = statWindowClass(stat);
+		const short = windowClass === "5h";
+		const weekly = windowClass === "7d";
 		const meter =
 			stat.meter && stat.meter !== "chat" ? (Object.hasOwn(METERS, stat.meter) ? stat.meter : "tier") : "";
 		// Arbitrary server labels can contain private identifiers. Only durations and known windows are displayed.

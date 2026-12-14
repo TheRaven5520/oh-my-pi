@@ -53,13 +53,14 @@
  * {@link CodexAutoRedeemCoordinator} container, whose read-only views are
  * passed in so the planner itself stays deterministic.
  */
-import type {
-	OAuthAccountIdentity,
-	ResetCreditAccountStatus,
-	ResetCreditTarget,
-	UsageLimit,
-	UsageReport,
-	UsageResetCreditDetail,
+import {
+	classifyUsageWindow,
+	type OAuthAccountIdentity,
+	type ResetCreditAccountStatus,
+	type ResetCreditTarget,
+	type UsageLimit,
+	type UsageReport,
+	type UsageResetCreditDetail,
 } from "@oh-my-pi/pi-ai";
 import type { ResetAutoRedeemMode } from "./settings";
 import { reportMatchesActiveAccount } from "../slash-commands/helpers/active-oauth-account";
@@ -225,21 +226,9 @@ interface AccountSnapshot {
 	creditExpiresAtMs: number | undefined;
 }
 
-function classifyChatWindow(limit: UsageLimit, fallback: CodexChatWindow): CodexChatWindow {
-	const durationMs = limit.window?.durationMs;
-	if (durationMs !== undefined && Number.isFinite(durationMs)) {
-		if (Math.abs(durationMs - 7 * 24 * 3_600_000) <= 60_000) return "weekly";
-		if (Math.abs(durationMs - 5 * 3_600_000) <= 60_000) return "5h";
-	}
-	const windowId = limit.window?.id.toLowerCase();
-	const scopeWindowId = limit.scope.windowId?.toLowerCase();
-	if (windowId === "7d" || scopeWindowId === "7d") return "weekly";
-	if (windowId === "5h" || scopeWindowId === "5h") return "5h";
-	return fallback;
-}
-
 function snapshotChatWindow(limit: UsageLimit, fallback: CodexChatWindow): CodexChatWindowSnapshot {
-	const window = classifyChatWindow(limit, fallback);
+	const windowClass = classifyUsageWindow(limit);
+	const window = windowClass === "7d" ? "weekly" : windowClass === "5h" ? "5h" : fallback;
 	return {
 		window,
 		usedFraction: limit.amount.usedFraction,

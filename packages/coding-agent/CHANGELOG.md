@@ -92,6 +92,7 @@
 
 ### Changed
 
+- Codex auto-reset reads chat windows with the status line's rule (`classifyUsageWindow`): a recognized window id wins over a conflicting span, then the span, then the primary/secondary position.
 - The agents dock puts waiting agents first, longest current wait first, using the same phase timestamps as its elapsed labels. Equal waits and non-waiting agents retain their existing order; compact visibility, keyboard navigation and selection follow the same ordering without changing the selected agent.
 - Tool summaries are function-specific and compact: commands and Eval output, search scope and counts, edit deltas, write sizes, and coordination state. Consecutive tool blocks have no inter-block blank row; prose and turn boundaries retain separation. Usage remains visible, with Claude/Codex pool gauges omitted for non-subscription routes such as OpenRouter.
 

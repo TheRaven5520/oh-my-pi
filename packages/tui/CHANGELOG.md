@@ -13,6 +13,11 @@
 - `omp central --focus` keeps a repeated message (e.g. a second "ok") marked queued until its own copy reaches the chat, matched by text and a timestamp no earlier than 15 s before the send, each sent turn clearing one queued echo.
 - Central focus mode (`CentralFocusOptions`): a single-chat view that renders only assistant reply text through the normal transcript builder, keeps Central's question forms, and adds a prefixed composer with local slash commands. It keeps the last view and draft and shows `not responding; retrying` while the chat does not answer, is unlisted, or is restarting.
 
+### Changed
+- The composer keeps every draft line's measurement and wrap across frames at any draft length; above 256 lines it re-measured every line on every frame (300-line draft: 6.2 ms → 0.12 ms per render). It also reuses its layout while text, caret and width are unchanged.
+- The working Loader row and the status line hand back the same rows when a frame paints nothing new, so their parents reuse cached output.
+- Status-line, Central and pool-headline usage windows (5h, daily, weekly, monthly) come from `classifyUsageWindow` in `@oh-my-pi/pi-ai`; a `Weekly`/`5 hour` label now counts when a limit has no window id or span. The pool headline reads used shares through `resolveUsedFraction`, and a usage refresh that changes nothing no longer repaints the status line.
+
 ### Fixed
 - Typing `8)` or `8-)` (as in a numbered list) no longer turns into 😎; `B)` and `B-)` still do.
 - Scrolling back to the live chat repaints the borrowed screen rows and appends new output without rewriting unchanged transcript history.
