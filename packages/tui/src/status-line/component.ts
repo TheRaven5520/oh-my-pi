@@ -892,6 +892,11 @@ export class StatusLineComponent<TSession extends StatusLineSession = StatusLine
 		this.#syncPricingTimer();
 	}
 
+	/** Re-read the host's saved settings, with optional (preview) overrides on top. */
+	reloadSettings(overrides?: StatusLineSettings): void {
+		this.updateSettings({ ...this.host.getSettings(), ...overrides });
+	}
+
 	getEffectiveSettingsForTest(): EffectiveStatusLineSettings {
 		return this.#resolveSettings();
 	}

@@ -7,6 +7,7 @@ import type { OAuthProvider } from "@oh-my-pi/pi-ai/oauth/types";
 import * as vcs from "@oh-my-pi/pi-natives/vcs";
 import type { Component, OverlayHandle } from "@oh-my-pi/pi-tui";
 import { Loader, Spacer, Text } from "@oh-my-pi/pi-tui";
+import { showFullscreenOverlay } from "@oh-my-pi/pi-tui/overlays/fullscreen";
 import { formatKeyHint } from "@oh-my-pi/pi-tui/app-keybindings";
 import { appKey, editorKey } from "@oh-my-pi/pi-tui/chrome/keybinding-hints";
 import { getAgentDbPath, getAgentDir, getProjectDir, logger, normalizePathForComparison } from "@oh-my-pi/pi-utils";
@@ -128,19 +129,7 @@ import { cfgAdvisorSyncBacklog } from "../../advisor/settings";
 import { cfgBranchSummaryEnabled } from "../../session/context-settings";
 import { cfgCycleOrder, cfgDisabledProviders, cfgModelRoleStorage } from "../../config/model-settings";
 import { cfgDefaultThinkingLevel } from "../../session/settings";
-import {
-	cfgStatusLineCompactThinkingLevel,
-	cfgStatusLineContextLine,
-	cfgStatusLineLeftSegments,
-	cfgStatusLinePreset,
-	cfgStatusLineRightSegments,
-	cfgStatusLineSegmentOptions,
-	cfgStatusLineSeparator,
-	cfgStatusLineSessionAccent,
-	cfgStatusLineShowHookStatus,
-	cfgStatusLineTransparent,
-	cfgTreeFilterMode,
-} from "../settings";
+import { cfgTreeFilterMode } from "../settings";
 import { cfgTaskAgentModelOverrides } from "../../task/settings";
 
 /** Rewind menu choices, worded as in Claude Code's `/rewind`. */
@@ -191,23 +180,6 @@ function pickedModelLabel(model: { name?: string; id: string }, selector: string
 
 export class SelectorController {
 	constructor(private ctx: InteractiveModeContext) {}
-	/**
-	 * Mount a primary fullscreen menu through the one polished modal path shared
-	 * by Settings, Model Hub, and Agent Hub.
-	 */
-	#showFullscreenMenu(component: Component): OverlayHandle {
-		const handle = this.ctx.ui.showOverlay(component, {
-			anchor: "bottom-center",
-			width: "100%",
-			maxHeight: "100%",
-			margin: 0,
-			fullscreen: true,
-		});
-		this.ctx.ui.setFocus(component);
-		this.ctx.ui.requestRender();
-		return handle;
-	}
-
 	/**
 	 * Serialize default-role mutations with `/modelpreset switch`, which holds the
 	 * same shared tail in `config/model-presets.ts` for its whole apply.
@@ -302,20 +274,7 @@ export class SelectorController {
 						}
 					},
 					onStatusLinePreview: previewSettings => {
-						// Update status line with preview settings
-						this.ctx.statusLine.updateSettings({
-							preset: cfgStatusLinePreset.get(settings),
-							leftSegments: cfgStatusLineLeftSegments.get(settings),
-							rightSegments: cfgStatusLineRightSegments.get(settings),
-							separator: cfgStatusLineSeparator.get(settings),
-							showHookStatus: cfgStatusLineShowHookStatus.get(settings),
-							sessionAccent: cfgStatusLineSessionAccent.get(settings),
-							transparent: cfgStatusLineTransparent.get(settings),
-							compactThinkingLevel: cfgStatusLineCompactThinkingLevel.get(settings),
-							contextLine: cfgStatusLineContextLine.get(settings),
-							segmentOptions: cfgStatusLineSegmentOptions.get(settings),
-							...previewSettings,
-						});
+						this.ctx.statusLine.reloadSettings(previewSettings);
 						this.ctx.ui.requestRender();
 					},
 					getStatusLinePreview: () => {
@@ -336,23 +295,12 @@ export class SelectorController {
 					onCancel: () => {
 						done();
 						// Restore status line to saved settings
-						this.ctx.statusLine.updateSettings({
-							preset: cfgStatusLinePreset.get(settings),
-							leftSegments: cfgStatusLineLeftSegments.get(settings),
-							rightSegments: cfgStatusLineRightSegments.get(settings),
-							separator: cfgStatusLineSeparator.get(settings),
-							showHookStatus: cfgStatusLineShowHookStatus.get(settings),
-							sessionAccent: cfgStatusLineSessionAccent.get(settings),
-							transparent: cfgStatusLineTransparent.get(settings),
-							compactThinkingLevel: cfgStatusLineCompactThinkingLevel.get(settings),
-							contextLine: cfgStatusLineContextLine.get(settings),
-							segmentOptions: cfgStatusLineSegmentOptions.get(settings),
-						});
+						this.ctx.statusLine.reloadSettings();
 						this.ctx.ui.requestRender();
 					},
 				},
 			);
-			const overlayHandle = this.#showFullscreenMenu(selector);
+			const overlayHandle = showFullscreenOverlay(this.ctx.ui, selector);
 		});
 	}
 
@@ -403,7 +351,7 @@ export class SelectorController {
 			requestRender: () => this.ctx.ui.requestRender(),
 			onClose: done,
 		});
-		const overlayHandle = this.#showFullscreenMenu(dashboard);
+		const overlayHandle = showFullscreenOverlay(this.ctx.ui, dashboard);
 	}
 
 	showAdvisorConfigure(): void {
@@ -495,15 +443,7 @@ export class SelectorController {
 					return identity ? (report, limit) => limitMatchesActiveAccount(report, limit, identity) : undefined;
 				},
 			});
-			const overlayHandle = this.ctx.ui.showOverlay(overlay, {
-				anchor: "bottom-center",
-				width: "100%",
-				maxHeight: "100%",
-				margin: 0,
-				fullscreen: true,
-			});
-			this.ctx.ui.setFocus(overlay);
-			this.ctx.ui.requestRender();
+			const overlayHandle = showFullscreenOverlay(this.ctx.ui, overlay);
 		})();
 	}
 
@@ -552,13 +492,7 @@ export class SelectorController {
 		// Fullscreen dashboard on the alternate screen (the /settings idiom): the
 		// overlay borrows the terminal's alt buffer and enables mouse tracking for
 		// its lifetime, leaving the transcript untouched underneath.
-		const overlay = this.ctx.ui.showOverlay(dashboard, {
-			width: "100%",
-			maxHeight: "100%",
-			anchor: "top-left",
-			margin: 0,
-			fullscreen: true,
-		});
+		const overlay = showFullscreenOverlay(this.ctx.ui, dashboard, "top-left");
 		dashboard.onClose = () => {
 			dashboard.dispose();
 			overlay.hide();
@@ -615,7 +549,7 @@ export class SelectorController {
 			),
 			{ onCancel: () => done() },
 		);
-		const overlayHandle = this.#showFullscreenMenu(hub);
+		const overlayHandle = showFullscreenOverlay(this.ctx.ui, hub);
 	}
 
 	/**
@@ -1054,7 +988,7 @@ export class SelectorController {
 				}),
 			},
 		);
-		const overlayHandle = this.#showFullscreenMenu(hub);
+		const overlayHandle = showFullscreenOverlay(this.ctx.ui, hub);
 		const stopCatalogUpdates = this.ctx.session.modelRegistry.onDidRefresh(() => {
 			if (!closed) hub.refreshAfterExternalMutation(this.ctx.session.scopedModels);
 		});
@@ -1195,15 +1129,7 @@ export class SelectorController {
 		// Fullscreen alternate-screen overlay: the transcript replica draws over
 		// the live one, and the normal screen stays untouched until the rewind
 		// itself rewrites it.
-		const overlayHandle = this.ctx.ui.showOverlay(selector, {
-			anchor: "bottom-center",
-			width: "100%",
-			maxHeight: "100%",
-			margin: 0,
-			fullscreen: true,
-		});
-		this.ctx.ui.setFocus(selector);
-		this.ctx.ui.requestRender();
+		const overlayHandle = showFullscreenOverlay(this.ctx.ui, selector);
 	}
 
 	/**
@@ -1412,15 +1338,7 @@ export class SelectorController {
 			this.ctx.showStatus("Nothing to copy yet.");
 			return;
 		}
-		const overlayHandle = this.ctx.ui.showOverlay(selector, {
-			anchor: "bottom-center",
-			width: "100%",
-			maxHeight: "100%",
-			margin: 0,
-			fullscreen: true,
-		});
-		this.ctx.ui.setFocus(selector);
-		this.ctx.ui.requestRender();
+		const overlayHandle = showFullscreenOverlay(this.ctx.ui, selector);
 	}
 
 	showTreeSelector(): void {
@@ -1814,15 +1732,7 @@ export class SelectorController {
 			},
 		);
 		selector.setOnRequestRender(() => this.ctx.ui.requestRender());
-		const overlayHandle = this.ctx.ui.showOverlay(selector, {
-			anchor: "top-left",
-			width: "100%",
-			maxHeight: "100%",
-			margin: 0,
-			fullscreen: true,
-		});
-		this.ctx.ui.setFocus(selector);
-		this.ctx.ui.requestRender();
+		const overlayHandle = showFullscreenOverlay(this.ctx.ui, selector, "top-left");
 	}
 
 	#refreshSessionTerminalTitle(): void {
@@ -1855,7 +1765,7 @@ export class SelectorController {
 		this.ctx.updateEditorBorderColor();
 		await this.ctx.renderInitialMessages({ clearTerminalHistory: true });
 		await this.ctx.reloadTodos();
-		this.ctx.ui.requestRender(true, { clearScrollback: true });
+		this.ctx.ui.requestRender();
 		return true;
 	}
 
@@ -2327,7 +2237,7 @@ export class SelectorController {
 			// Prime the detector before the first frame when the editor's double-←
 			// gesture opened the hub, so the next single ← dismisses it.
 			if (options?.armCloseTap) hub.armCloseTap();
-			overlayHandle = this.#showFullscreenMenu(hub);
+			overlayHandle = showFullscreenOverlay(this.ctx.ui, hub);
 		};
 
 		if (options?.requireContent && hub.isEmpty) {

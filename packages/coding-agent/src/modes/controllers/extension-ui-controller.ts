@@ -44,7 +44,12 @@ import { HookInputComponent } from "@oh-my-pi/pi-tui/overlays/hook-input";
 import { HookSelectorComponent, type HookSelectorSlider } from "@oh-my-pi/pi-tui/overlays/hook-selector";
 import { getAvailableThemesWithPaths, getThemeByName, setTheme, type Theme, theme } from "@oh-my-pi/pi-tui/theme";
 import type { InteractiveModeContext, InteractiveSelectorDialogOptions } from "../../modes/types";
-import { normalizeCustomMessagePayload, USER_INTERRUPT_LABEL } from "../../session/messages";
+import {
+	type NormalizedCustomMessagePayload,
+	normalizeCustomMessagePayload,
+	USER_INTERRUPT_LABEL,
+} from "../../session/messages";
+import { showAppendedCustomMessage } from "../utils/ui-helpers";
 import { disambiguateDisplayLabels, sanitizeCarriageReturns } from "@oh-my-pi/pi-tui/render/render-utils";
 import { setExtensionTerminalTitle, setSessionTerminalTitle } from "../../utils/title-generator";
 import { getEditorCommand, openInEditor } from "../../utils/external-editor";
@@ -281,35 +286,29 @@ export class ExtensionUiController {
 					}),
 					{
 						getTranscript: () => centralTranscript(this.ctx.session.messages),
-						getWorkspace: (statusWidth, usageWidth) => ({
-							...this.ctx.statusLine.renderCentralWorkspace(
-								statusWidth,
-								usageWidth,
-								this.ctx.session,
-								this.ctx.editor.getBorderStyle(),
-							),
-							canPrompt:
-								!this.#centralStopped &&
-								!this.ctx.isShuttingDown &&
-								!this.ctx.ageDraining &&
-								!this.ctx.collabGuest &&
-								!this.ctx.session.isSessionTransitioning,
-							canCommand:
-								!this.#centralStopped &&
-								!this.ctx.isShuttingDown &&
-								!this.ctx.ageDraining &&
-								!this.ctx.collabGuest &&
-								!this.ctx.session.isSessionTransitioning,
-							commands: this.ctx.centralCommands(),
-							promptUnavailableReason:
+						getWorkspace: (statusWidth, usageWidth) => {
+							const promptUnavailableReason =
 								this.#centralStopped || this.ctx.isShuttingDown || this.ctx.ageDraining
 									? "Chat is stopping; resume it before sending."
 									: this.ctx.collabGuest
 										? "This is a collaboration guest; select the owning chat."
 										: this.ctx.session.isSessionTransitioning
 											? "Chat is switching sessions; wait and retry."
-											: undefined,
-						}),
+											: undefined;
+							const available = promptUnavailableReason === undefined;
+							return {
+								...this.ctx.statusLine.renderCentralWorkspace(
+									statusWidth,
+									usageWidth,
+									this.ctx.session,
+									this.ctx.editor.getBorderStyle(),
+								),
+								canPrompt: available,
+								canCommand: available,
+								commands: this.ctx.centralCommands(),
+								promptUnavailableReason,
+							};
+						},
 						command: async (sessionId, text) => {
 							if (
 								this.#centralStopped ||
@@ -1621,7 +1620,7 @@ export class ExtensionUiController {
 		const normalized = normalizeCustomMessagePayload(message);
 		this.ctx.session
 			.sendCustomMessage(normalized, options)
-			.then(() => this.#applyCustomMessageDisplay(wasStreaming, normalized.display))
+			.then(() => this.#applyCustomMessageDisplay(wasStreaming, normalized, options))
 			.catch((err: unknown) => {
 				this.ctx.showError(`Extension sendMessage failed: ${err instanceof Error ? err.message : String(err)}`);
 			});
@@ -1635,16 +1634,35 @@ export class ExtensionUiController {
 		});
 	};
 
-	#applyCustomMessageDisplay(wasStreaming: boolean, shouldDisplay: boolean | undefined): void {
-		// For non-streaming cases with display=true, update UI
-		// (streaming cases update via message_end event).
+	#applyCustomMessageDisplay(
+		wasStreaming: boolean,
+		sent: NormalizedCustomMessagePayload,
+		options: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" | "aside" } | undefined,
+	): void {
+		// Every display=true send paints itself through message events (an idle
+		// append, a started turn, an aside fold) or stays hidden until a later turn
+		// (queued while streaming, deferred agent-initiated turns), except an idle
+		// `nextTurn` without a trigger: that one appends silently, so paint it here.
 		// Gate on initialChatRendered (#1955): an extension's session_start
 		// sendMessage({display:true}) runs before renderInitialMessages, which would
 		// re-render from session entries AND re-append via preserveExistingChat,
-		// duplicating the message. After the initial render the rebuild must run.
-		if (!wasStreaming && shouldDisplay && this.ctx.initialChatRendered) {
-			this.ctx.rebuildChatFromMessages();
+		// duplicating the message.
+		if (
+			wasStreaming ||
+			!sent.display ||
+			!this.ctx.initialChatRendered ||
+			options?.deliverAs !== "nextTurn" ||
+			options.triggerTurn
+		) {
+			return;
 		}
+		showAppendedCustomMessage(
+			this.ctx,
+			message =>
+				message.customType === sent.customType &&
+				message.content === sent.content &&
+				message.details === sent.details,
+		);
 	}
 
 	/**

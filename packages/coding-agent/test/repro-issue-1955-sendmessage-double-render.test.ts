@@ -87,25 +87,29 @@ function createHarness(): Harness {
 		getComposerShapes: () => [],
 	};
 
+	const messages: AgentMessage[] = [];
 	const sessionMock = {
 		isStreaming: false,
 		extensionRunner: fakeRunner,
+		messages,
+		buildTranscriptSessionContext: () => buildSessionContext(entries),
+		sessionManager: { getEntries: () => entries },
 		/**
 		 * Mirror `AgentSession.sendCustomMessage` non-streaming
 		 * `deliverAs: "nextTurn"` / no-trigger path: persist the message as a
-		 * `custom_message` session entry. (The real implementation also calls
-		 * `agent.appendMessage`, but that path is silent — no event, no render —
-		 * so the bug surface is unaffected by omitting it here.)
+		 * `custom_message` session entry and append it to agent state. That path
+		 * is silent — no event, no render.
 		 */
 		sendCustomMessage: async (msg: {
 			customType: string;
 			content: string | (TextContent | ImageContent)[];
 			display?: boolean;
 			details?: unknown;
-			attribution?: string;
+			attribution?: "user" | "agent";
 		}) => {
 			const parent = entries.length === 0 ? null : entries[entries.length - 1].id;
 			entries.push(makeCustomEntry(entries.length + 1, extractText(msg.content), parent));
+			messages.push({ role: "custom", display: msg.display ?? false, ...msg, timestamp: Date.now() });
 		},
 	};
 
@@ -127,10 +131,7 @@ function createHarness(): Harness {
 		updateEditorBorderColor: vi.fn(),
 		settings: { get: () => false },
 		session: sessionMock,
-		viewSession: {
-			buildTranscriptSessionContext: () => buildSessionContext(entries),
-			sessionManager: { getEntries: () => entries },
-		},
+		viewSession: sessionMock,
 		focusedAgentId: undefined,
 		sessionManager: {
 			buildSessionContext: () => buildSessionContext(entries),

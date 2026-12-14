@@ -13,6 +13,7 @@ import {
 import { TRUNCATE_LENGTHS } from "@oh-my-pi/pi-tui/render/render-utils";
 import { copyToClipboard } from "../../utils/clipboard";
 import { BtwHistoryPanel } from "@oh-my-pi/pi-tui/overlays/btw-history-panel";
+import { showFullscreenOverlay } from "@oh-my-pi/pi-tui/overlays/fullscreen";
 import { BtwPanelComponent } from "@oh-my-pi/pi-tui/overlays/btw-panel";
 import { sanitizeErrorLine } from "@oh-my-pi/pi-tui/chrome/error-block";
 import type { InteractiveModeContext } from "../types";
@@ -544,15 +545,7 @@ export class BtwController {
 			escapeHides: this.ctx.ui.nativeRendering,
 		});
 		this.#historyPanel = panel;
-		this.#historyOverlay = this.ctx.ui.showOverlay(panel, {
-			anchor: "bottom-center",
-			width: "100%",
-			maxHeight: "100%",
-			margin: 0,
-			fullscreen: true,
-		});
-		this.ctx.ui.setFocus(panel);
-		this.ctx.ui.requestRender();
+		this.#historyOverlay = showFullscreenOverlay(this.ctx.ui, panel);
 		return panel;
 	}
 

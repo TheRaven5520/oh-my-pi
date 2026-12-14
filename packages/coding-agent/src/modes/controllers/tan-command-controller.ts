@@ -8,6 +8,7 @@ import type { AgentSession } from "../../session/agent-session";
 import { BACKGROUND_TAN_DISPATCH_MESSAGE_TYPE } from "../../session/messages";
 import { USER_TODO_EDIT_CUSTOM_TYPE } from "../../tools/todo";
 import type { InteractiveModeContext } from "../types";
+import { showAppendedCustomMessage } from "../utils/ui-helpers";
 import { captureSessionCloneParent, removeCloneSession } from "./session-clone";
 
 const TAN_LABEL_PREVIEW_LENGTH = 80;
@@ -205,17 +206,19 @@ export class TanCommandController {
 		// steering the in-flight response; when idle this same call appends + persists
 		// the entry immediately (identical to omitting deliverAs).
 		const wasStreaming = session.isStreaming;
+		const details = { jobId, work: trimmedWork, sessionFile: cloneFile };
 		await session.sendCustomMessage(
 			{
 				customType: BACKGROUND_TAN_DISPATCH_MESSAGE_TYPE,
 				content,
 				display: true,
 				attribution: "user",
-				details: { jobId, work: trimmedWork, sessionFile: cloneFile },
+				details,
 			},
 			{ triggerTurn: false, deliverAs: "nextTurn" },
 		);
-		if (!wasStreaming) this.ctx.rebuildChatFromMessages();
+		// The idle append emits no message events; paint just that row.
+		if (!wasStreaming) showAppendedCustomMessage(this.ctx, message => message.details === details);
 		this.ctx.showStatus(`Dispatched background tan ${jobId}`);
 	}
 }

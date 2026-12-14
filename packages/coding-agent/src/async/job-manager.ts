@@ -279,6 +279,7 @@ export class AsyncJobManager {
 	readonly #releasedForegroundJobs = new Set<string>();
 	#nextAutoId = 1;
 	readonly #deliverySinks = new Map<string, AsyncJobDeliverySink>();
+	readonly #registerListeners = new Set<() => void>();
 	readonly #onJobComplete: AsyncJobManagerOptions["onJobComplete"];
 	readonly #maxRunningJobsOption: AsyncJobManagerOptions["maxRunningJobs"];
 	readonly #retentionMs: number;
@@ -446,7 +447,14 @@ export class AsyncJobManager {
 		})();
 
 		this.#jobs.set(id, job);
+		for (const listener of this.#registerListeners) listener();
 		return id;
+	}
+
+	/** Call `listener` after every job registration; returns the unsubscribe. */
+	onRegister(listener: () => void): () => void {
+		this.#registerListeners.add(listener);
+		return () => this.#registerListeners.delete(listener);
 	}
 
 	/**

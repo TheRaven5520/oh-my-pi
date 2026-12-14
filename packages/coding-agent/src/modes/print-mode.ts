@@ -178,12 +178,13 @@ async function runPrintModeCore(
 	// the deadline (issue #8272). So do not honor the startup default here; the
 	// supported headless plan flow is `--plan-yolo` (auto-approve → implement),
 	// which is wired independently through the prewalk coordinator.
+	// Cheapest tests first; the context build that tests emptiness runs last.
 	const planStartupIgnored =
+		!planYolo &&
 		cfgPlanDefaultOnStartup.get(session.settings) &&
 		cfgPlanEnabled.get(session.settings) &&
-		session.sessionManager.buildSessionContext().messages.length === 0 &&
 		!session.sessionManager.getEntries().some(entry => entry.type === "mode_change") &&
-		!planYolo;
+		session.sessionManager.buildSessionContext().messages.length === 0;
 	if (planStartupIgnored) {
 		process.stderr.write(
 			"Note: plan.defaultOnStartup is ignored in print mode (no interactive surface to review the plan). Use --plan-yolo for a headless plan flow.\n",
