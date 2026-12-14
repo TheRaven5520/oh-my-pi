@@ -120,10 +120,12 @@ scrollback unchanged, it rewrites only the physical screen, scrolling any
 growth into scrollback in order. A shorter result refills the top of the
 screen from the ledger rather than leaving a gap; those refilled rows repeat
 the end of scrollback, so a later push deletes them (DL) instead of scrolling
-them into scrollback again. A change that reaches scrollback, an unknown
-screen-to-scrollback correspondence (after a resize re-anchor or a width
-change), or a ledger that fits on one screen falls back to the destructive
-replay in the same frame.
+them into scrollback again; quitting and native-surface handoff delete them the
+same way. A change that reaches scrollback, an unknown screen-to-scrollback
+correspondence (after a resize re-anchor, a width change, a stop/start cycle or
+an inline-image purge), a Kitty direct image placement near the screen, or a
+ledger that fits on one screen falls back to the destructive replay in the
+same frame.
 
 A resize invalidates viewport geometry and repaints the viewport at the new
 width and height. After a settled resize, `ResizeScrollbackMode` selects

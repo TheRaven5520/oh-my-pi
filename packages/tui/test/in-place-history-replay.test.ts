@@ -124,6 +124,18 @@ describe("TUI.refreshHistory", () => {
 		tui.stop();
 	});
 
+	it("deletes refilled rows on stop so shell output never scrolls them into scrollback", () => {
+		const { terminal, provider, tui } = setup(rows(30));
+		provider.ledger = [...rows(25), "summary", "row 29"];
+		tui.refreshHistory();
+		tui.stop();
+		// The shell prompt and its output scroll whatever stays on screen.
+		terminal.write("\r\n".repeat(12));
+		const stored = plain(terminal).filter(row => row !== "");
+		expect(stored.slice(0, provider.ledger.length)).toEqual(provider.ledger);
+		expect(new Set(stored).size).toBe(stored.length);
+	});
+
 	it("falls back to a destructive replay when a changed row is already in scrollback", () => {
 		const { terminal, provider, tui } = setup(rows(30));
 		provider.ledger = [...rows(3), "changed", ...rows(26, 4)];

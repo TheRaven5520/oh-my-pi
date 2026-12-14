@@ -1222,9 +1222,12 @@ export class TUI extends Container {
 	#purgeInlineImages(): void {
 		const transmittedIds = this.#imageBudget.takeAllTransmittedIds();
 		if (TERMINAL.imageProtocol !== ImageProtocol.Kitty) return;
+		if (transmittedIds.length === 0) return;
 		for (const id of transmittedIds) {
 			this.terminal.write(encodeKittyDeleteImage(id));
 		}
+		// Images in scrollback are gone too: only a full replay re-places them.
+		this.#ledgerAligned = false;
 	}
 
 	getShowHardwareCursor(): boolean {
@@ -1963,6 +1966,7 @@ export class TUI extends Container {
 			this.#resizeAltActive = false;
 		}
 		this.#setMouseTracking("off");
+		this.#dropMirrorRows();
 		if (this.#previousFrameLength > 0) {
 			const lineDiff = this.#providerViewportTop - this.#hardwareCursorRow;
 			if (lineDiff > 0) this.terminal.write(`\x1b[${lineDiff}B`);
@@ -1977,7 +1981,19 @@ export class TUI extends Container {
 		// The native surface owns the screen from here; row-paint ledgers end.
 		this.#ledgerHashes = [];
 		this.#ledgerAligned = false;
+	}
+
+	/**
+	 * Delete the leading mirror rows (copies of scrollback's tail) so nothing
+	 * that follows can scroll them into scrollback a second time. DL never feeds
+	 * scrollback; the content and its tracked anchor move up, the cursor stays.
+	 */
+	#dropMirrorRows(): void {
+		const rows = this.#mirrorRows;
 		this.#mirrorRows = 0;
+		if (rows <= 0) return;
+		this.terminal.write(`\x1b7\x1b[1;1H\x1b[${rows}M\x1b8`);
+		this.#providerViewportTop = Math.max(0, this.#providerViewportTop - rows);
 	}
 
 	#nativeHost(): NativeHost {
@@ -2818,6 +2834,10 @@ export class TUI extends Container {
 			this.#ghosttyInitialImageDelayTimer.cancel();
 			this.#ghosttyInitialImageDelayTimer = undefined;
 		}
+		// Shell output after quit scrolls the screen into scrollback; the ledger
+		// no longer describes it, so the next start must reset before refreshing.
+		this.#dropMirrorRows();
+		this.#ledgerAligned = false;
 		// Place the parent shell on the first line after the rendered content. When
 		// that line is still inside the viewport, moving there and writing `\r` is
 		// enough; emitting `\r\n` would create an extra blank row. If the content
@@ -3583,6 +3603,14 @@ export class TUI extends Container {
 		if (base < 0 || base > hashes.length || base > rows.length) return undefined;
 		for (let index = 0; index < base; index++) {
 			if (historyRowHash(rows[index]!) !== hashes[index]) return undefined;
+		}
+		// Re-placing a Kitty direct placement strips it everywhere, including
+		// the part of its image already in scrollback; only a full replay can
+		// re-place an image that straddles the screen top.
+		if (TERMINAL.imageProtocol === ImageProtocol.Kitty) {
+			for (let index = Math.max(0, base - height); index < rows.length; index++) {
+				if (parseKittyDirectPlacementLine(rows[index]!)) return undefined;
+			}
 		}
 		return base;
 	}

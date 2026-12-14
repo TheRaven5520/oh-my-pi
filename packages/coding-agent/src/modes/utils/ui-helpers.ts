@@ -143,10 +143,10 @@ export function showAppendedCustomMessage(
 	matches: (message: CustomMessage) => boolean,
 ): void {
 	if (ctx.viewSession !== ctx.session) return;
-	const message = ctx.session.messages.findLast(
-		(candidate): candidate is CustomMessage => candidate.role === "custom" && matches(candidate),
-	);
-	if (!message) {
+	// Only the newest message can be this send: a send that was queued instead
+	// (a prompt started meanwhile) must not repaint an older identical message.
+	const message = ctx.session.messages.at(-1);
+	if (message?.role !== "custom" || !matches(message)) {
 		ctx.rebuildChatFromMessages();
 		return;
 	}
