@@ -40,7 +40,6 @@ import type {
 	ProviderInputTransformation,
 	ProviderPayload,
 	ProviderSessionState,
-	RawSseEvent,
 	RedactedThinkingContent,
 	ServiceTier,
 	SimpleStreamOptions,
@@ -96,7 +95,7 @@ import {
 	speedOutcomeFromError,
 	speedOutcomeFromHeaders,
 } from "../utils/speed-outcome";
-import { notifyRawSseEvent } from "../utils/sse-debug";
+import { bindSseDebugObserver, notifyRawSseEvent, type SseDebugObserver } from "../utils/sse-debug";
 import { isForcedToolChoice } from "../utils/tool-choice";
 import {
 	AnthropicConnectionTimeoutError,
@@ -1356,7 +1355,7 @@ function createAnthropicSseStreamError(data: string): Error {
 async function* iterateAnthropicEvents(
 	response: Response,
 	signal?: AbortSignal,
-	onSseEvent?: AnthropicOptions["onSseEvent"],
+	onSseEvent?: SseDebugObserver,
 ): AsyncGenerator<AnthropicStreamEvent> {
 	if (!response.body) {
 		throw new AIError.AnthropicStreamEnvelopeError("Attempted to iterate over an Anthropic response with no body");
@@ -1430,7 +1429,7 @@ function hasAnthropicStreamWithResponseRequest(request: unknown): request is Ant
 async function getAnthropicStreamResponse(
 	request: unknown,
 	signal?: AbortSignal,
-	onSseEvent?: AnthropicOptions["onSseEvent"],
+	onSseEvent?: SseDebugObserver,
 ): Promise<{
 	events: AsyncIterable<AnthropicStreamEvent>;
 	response: Response;
@@ -1455,7 +1454,7 @@ async function getAnthropicStreamResponse(
 
 async function* observeDecodedAnthropicSdkEvents(
 	events: AsyncIterable<AnthropicStreamEvent>,
-	observer: (event: RawSseEvent) => void,
+	observer: SseDebugObserver,
 ): AsyncGenerator<AnthropicStreamEvent> {
 	for await (const event of events) {
 		const data = JSON.stringify(event);
@@ -1960,8 +1959,7 @@ const streamAnthropicOnce = (
 		let rawRequestDump: RawHttpRequestDump | undefined;
 		let activeAbortTracker = createAbortSourceTracker(options?.signal);
 
-		const onSseEvent = options?.onSseEvent;
-		const rawSseObserver = onSseEvent ? (event: RawSseEvent) => onSseEvent(event, model) : undefined;
+		const rawSseObserver = bindSseDebugObserver(options?.onSseEvent, model);
 
 		try {
 			// Built inside the try so a copilot credential/header failure surfaces as

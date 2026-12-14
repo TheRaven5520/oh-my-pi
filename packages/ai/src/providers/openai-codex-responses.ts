@@ -33,7 +33,6 @@ import type {
 	FetchImpl,
 	Model,
 	ProviderSessionState,
-	RawSseEvent,
 	ServiceTier,
 	StreamFunction,
 	StreamOptions,
@@ -70,7 +69,7 @@ import { getProxyForUrl } from "../utils/proxy";
 import { createRequestDebugSession, isRequestDebugEnabled, type RequestDebugResponseLog } from "../utils/request-debug";
 import { adaptSchemaForStrict, NO_STRICT, sanitizeSchemaForOpenAIResponses, toolWireSchema } from "../utils/schema";
 import { applyProviderReportedSpeed, requestedSpeedForWire } from "../utils/speed-outcome";
-import { notifyRawSseEvent } from "../utils/sse-debug";
+import { bindSseDebugObserver, notifyRawSseEvent, type SseDebugObserver } from "../utils/sse-debug";
 import { compactGrammarDefinition } from "./grammar";
 import {
 	type CodexLiteShapedBody,
@@ -1191,10 +1190,11 @@ function extractCodexWebSocketHandshakeHeaders(socket: Bun.WebSocket, openEvent?
 // `data:` JSON lines, so we keep the wire JSON single-line here and let the
 // renderer expand it.
 function notifyCodexWebSocketInbound(
-	observer: ((event: RawSseEvent) => void) | undefined,
+	observer: SseDebugObserver | undefined,
 	parsed: Record<string, unknown>,
 	text: string,
 ): void {
+	if (!observer) return;
 	const type = typeof parsed.type === "string" ? parsed.type : null;
 	const raw: string[] = [`: ws ← ${type ?? "(untyped)"}`];
 	if (type) raw.push(`event: ${type}`);
@@ -1203,10 +1203,11 @@ function notifyCodexWebSocketInbound(
 }
 
 function notifyCodexWebSocketOutbound(
-	observer: ((event: RawSseEvent) => void) | undefined,
+	observer: SseDebugObserver | undefined,
 	request: Record<string, unknown>,
 	payload: string,
 ): void {
+	if (!observer) return;
 	const type = typeof request.type === "string" ? request.type : null;
 	const raw: string[] = [`: ws → ${type ?? "(untyped)"}`];
 	if (type) raw.push(`event: ${type}`);
@@ -1214,11 +1215,8 @@ function notifyCodexWebSocketOutbound(
 	notifyRawSseEvent(observer, { event: type, data: payload, raw });
 }
 
-function notifyCodexWebSocketMalformed(
-	observer: ((event: RawSseEvent) => void) | undefined,
-	data: unknown,
-	error: unknown,
-): void {
+function notifyCodexWebSocketMalformed(observer: SseDebugObserver | undefined, data: unknown, error: unknown): void {
+	if (!observer) return;
 	const text = typeof data === "string" ? data : "";
 	const reason = error instanceof Error ? error.message : String(error);
 	const raw: string[] = [`: ws ← (parse-error: ${reason})`];
@@ -1635,7 +1633,7 @@ async function openInitialCodexEventStream(
 					requestSetup,
 					websocketState,
 					websocketRetries,
-					options ? event => options.onSseEvent?.(event, model) : undefined,
+					bindSseDebugObserver(options?.onSseEvent, model),
 				);
 			} catch (error) {
 				if (!(error instanceof CodexWebSocketTransportError)) throw error;
@@ -1818,7 +1816,7 @@ async function openCodexWebSocketTransport(
 	requestSetup: CodexRequestSetup,
 	websocketState: CodexWebSocketSessionState,
 	retry: number,
-	onSseEvent?: (event: RawSseEvent) => void,
+	onSseEvent?: SseDebugObserver,
 ): Promise<{
 	eventStream: AsyncGenerator<Record<string, unknown>>;
 	requestBodyForState: RequestBody;
@@ -2008,7 +2006,7 @@ async function openCodexSseTransport(
 				requestSetup.requestSignal,
 				requestSetup.firstEventTimeoutMs,
 				options?.codexSseMaxAttempts,
-				event => options?.onSseEvent?.(event, model),
+				bindSseDebugObserver(options?.onSseEvent, model),
 				options?.fetch,
 			),
 		);
@@ -3158,7 +3156,7 @@ class CodexStreamProcessor {
 				this.requestSetup,
 				state,
 				this.runtime.websocketStreamRetries,
-				this.options ? event => this.options?.onSseEvent?.(event, this.model) : undefined,
+				bindSseDebugObserver(this.options?.onSseEvent, this.model),
 			);
 			this.runtime.eventStream = next.eventStream;
 			this.runtime.requestBodyForState = next.requestBodyForState;
@@ -3879,7 +3877,7 @@ class CodexWebSocketConnection {
 	#waiters: Array<() => void> = [];
 	#connectPromise?: Promise<void>;
 	#activeRequest = false;
-	#streamObserver?: (event: RawSseEvent) => void;
+	#streamObserver?: SseDebugObserver;
 	#heartbeatInterval: NodeJS.Timeout | undefined;
 	#removePongListener?: () => void;
 	#handshakeHeaders?: Headers;
@@ -4111,7 +4109,7 @@ class CodexWebSocketConnection {
 		exchange: CodexWebSocketExchange,
 		timeouts: CodexWebSocketRequestTimeouts,
 		signal?: AbortSignal,
-		onSseEvent?: (event: RawSseEvent) => void,
+		onSseEvent?: SseDebugObserver,
 	): AsyncGenerator<Record<string, unknown>> {
 		if (!this.#socket || this.#socket.readyState !== WebSocket.OPEN) {
 			throw new CodexWebSocketTransportError(`websocket connection is unavailable`);
@@ -4676,7 +4674,7 @@ async function openCodexSseEventStream(
 	signal: AbortSignal | undefined,
 	firstEventTimeoutMs: number | undefined,
 	codexSseMaxAttempts: number | undefined,
-	onSseEvent?: OpenAICodexResponsesOptions["onSseEvent"],
+	onSseEvent: SseDebugObserver | undefined,
 	fetchOverride?: FetchImpl,
 ): Promise<AsyncGenerator<Record<string, unknown>>> {
 	const headers = createCodexHeaders(
@@ -4791,15 +4789,9 @@ async function openCodexSseEventStream(
 	if (!response.body) {
 		throw new CodexProviderStreamError("No response body", false);
 	}
-	// Attach the observer only when a diagnostic listener exists: any observer
+	// `onSseEvent` is unset when no diagnostic listener exists: any observer
 	// turns on per-line raw capture in `readSseJson`.
-	return readSseJson<Record<string, unknown>>(
-		response.body,
-		signal,
-		onSseEvent
-			? event => onSseEvent({ event: event.event, data: event.data, raw: [...event.raw] }, undefined)
-			: undefined,
-	);
+	return readSseJson<Record<string, unknown>>(response.body, signal, onSseEvent);
 }
 
 function createCodexHeaders(

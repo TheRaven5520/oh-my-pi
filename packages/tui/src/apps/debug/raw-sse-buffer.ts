@@ -235,10 +235,38 @@ export function formatRawSseResponseComment(record: Extract<RawSseDebugRecord, {
 	return `: ${fields.join(" ")}`;
 }
 
+// Frames without an `event:` line (chat-completions chunks, Responses relays)
+// are captured exactly as they arrived; providers no longer re-parse every
+// frame to name it. Derive the display name from the payload's `type`/`object`
+// here instead, off the streaming path. Trimmed records keep their raw lines:
+// their `data:` payload is no longer valid JSON.
+function inferEventName(raw: readonly string[]): string | null {
+	let data: string | undefined;
+	for (const line of raw) {
+		if (line.startsWith("event:")) return null;
+		if (!line.startsWith("data:")) continue;
+		const value = line.charCodeAt(5) === 0x20 ? line.slice(6) : line.slice(5);
+		data = data === undefined ? value : `${data}\n${value}`;
+	}
+	if (!data || data === "[DONE]") return null;
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(data);
+	} catch {
+		return null;
+	}
+	if (!parsed || typeof parsed !== "object") return null;
+	if ("type" in parsed && typeof parsed.type === "string") return parsed.type;
+	if ("object" in parsed && typeof parsed.object === "string") return parsed.object;
+	return null;
+}
+
 /** Return wire-format lines for a captured record. */
 export function rawSseRecordLines(record: RawSseDebugRecord): string[] {
 	if (record.kind === "response") return [formatRawSseResponseComment(record)];
-	return record.raw;
+	if (record.event !== null || record.truncated) return record.raw;
+	const name = inferEventName(record.raw);
+	return name === null ? record.raw : [`event: ${name}`, ...record.raw];
 }
 
 function rawRecordText(record: RawSseDebugRecord): string {
@@ -295,9 +323,10 @@ export class RawSseDebugBuffer {
 	}
 
 	// Ownership contract for `event.raw`:
-	//   The caller (`notifyRawSseEvent` in `packages/ai/src/utils/sse-debug.ts`)
-	//   hands us a freshly-allocated `string[]` per event and never retains,
-	//   mutates, or re-dispatches it.
+	//   The callers (`notifyRawSseEvent` / `bindSseDebugObserver` in
+	//   `packages/ai/src/utils/sse-debug.ts`) hand us the reader's per-frame
+	//   `string[]`, freshly allocated per event, and never retain, mutate, or
+	//   re-dispatch it.
 	//   That lets `trimRawLines` keep the array by reference instead of
 	//   cloning on every chunk — a measurable savings on the streaming hot
 	//   path. If a future observer-chain mutates the array, restore the

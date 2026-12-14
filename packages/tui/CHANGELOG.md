@@ -13,6 +13,9 @@
 - `omp central --focus` keeps a repeated message (e.g. a second "ok") marked queued until its own copy reaches the chat, matched by text and a timestamp no earlier than 15 s before the send, each sent turn clearing one queued echo.
 - Central focus mode (`CentralFocusOptions`): a single-chat view that renders only assistant reply text through the normal transcript builder, keeps Central's question forms, and adds a prefixed composer with local slash commands. It keeps the last view and draft and shows `not responding; retrying` while the chat does not answer, is unlisted, or is restarting.
 
+### Changed
+- The raw SSE debug view names frames that arrived without an `event:` line from their JSON `type`/`object` when it renders them, instead of the provider doing it for every streamed frame.
+
 ### Fixed
 - Typing `8)` or `8-)` (as in a numbered list) no longer turns into 😎; `B)` and `B-)` still do.
 - Scrolling back to the live chat repaints the borrowed screen rows and appends new output without rewriting unchanged transcript history.

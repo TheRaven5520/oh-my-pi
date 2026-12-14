@@ -49,6 +49,18 @@ describe("RawSseDebugBuffer", () => {
 		expect(buffer.toRawText()).toContain("event: content_block_delta");
 	});
 
+	it("names unnamed JSON frames from their payload type when rendering", () => {
+		const buffer = new RawSseDebugBuffer();
+		const chunk = '{"id":"c1","object":"chat.completion.chunk","choices":[]}';
+		buffer.recordEvent({ event: null, data: chunk, raw: [`data: ${chunk}`] }, model);
+		buffer.recordEvent({ event: null, data: "[DONE]", raw: ["data: [DONE]"] }, model);
+
+		const [named, done] = buffer.snapshot().records;
+		expect(rawSseRecordLines(named)).toEqual(["event: chat.completion.chunk", `data: ${chunk}`]);
+		expect(rawSseRecordLines(done)).toEqual(["data: [DONE]"]);
+		expect(buffer.toRawText()).toContain(`event: chat.completion.chunk\ndata: ${chunk}`);
+	});
+
 	it("notifies subscribers when new frames arrive", () => {
 		const buffer = new RawSseDebugBuffer();
 		let updates = 0;
