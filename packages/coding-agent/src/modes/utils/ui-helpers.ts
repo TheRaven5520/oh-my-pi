@@ -131,6 +131,29 @@ function imageLinksForMessage(
 	return images.map((image, index) => imageAttachmentSource(image)?.path ?? materialized?.[index]);
 }
 
+/**
+ * Paints a displayable custom message that an idle `deliverAs: "nextTurn"` send
+ * (no `triggerTurn`) just appended to the main session — the one send path that
+ * emits no message events. The newest matching state message is appended in
+ * place; a full transcript rebuild runs only when it cannot be found. Nothing is
+ * painted while another agent's session owns the transcript view.
+ */
+export function showAppendedCustomMessage(
+	ctx: InteractiveModeContext,
+	matches: (message: CustomMessage) => boolean,
+): void {
+	if (ctx.viewSession !== ctx.session) return;
+	const message = ctx.session.messages.findLast(
+		(candidate): candidate is CustomMessage => candidate.role === "custom" && matches(candidate),
+	);
+	if (!message) {
+		ctx.rebuildChatFromMessages();
+		return;
+	}
+	ctx.addMessageToChat(message);
+	ctx.ui.requestRender();
+}
+
 export class UiHelpers {
 	constructor(private ctx: InteractiveModeContext) {}
 

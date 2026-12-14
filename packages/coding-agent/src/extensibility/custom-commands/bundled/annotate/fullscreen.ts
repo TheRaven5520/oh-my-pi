@@ -1,5 +1,6 @@
 import type { TUI } from "@oh-my-pi/pi-tui";
 import { AnnotationOverlay } from "@oh-my-pi/pi-tui/overlays/annotation-overlay";
+import { FULLSCREEN_OVERLAY_OPTIONS } from "@oh-my-pi/pi-tui/overlays/fullscreen";
 import type { CustomCommandContext } from "../../../../extensibility/custom-commands/types";
 import type {
 	CodeReviewOverlayResult,
@@ -9,13 +10,7 @@ import type {
 import type { ResolvedReviewTarget } from "../review/target";
 import { getEditorCommand, openInEditor } from "../../../../utils/external-editor";
 
-const ANNOTATION_OVERLAY_OPTIONS = {
-	width: "100%",
-	maxHeight: "100%",
-	margin: 0,
-	fullscreen: true,
-	mouseTracking: false,
-} as const;
+const ANNOTATION_OVERLAY_OPTIONS = { ...FULLSCREEN_OVERLAY_OPTIONS, mouseTracking: false } as const;
 
 async function editAnnotationDraft(tui: TUI, draft: string, commit: (text: string | null) => void): Promise<void> {
 	const editor = getEditorCommand();

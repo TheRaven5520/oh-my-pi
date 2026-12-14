@@ -200,12 +200,15 @@ describe("issue #2372 pre-streaming chat rebuild preserves optimistic submission
 	it("does not replay after the submission is cancelled", () => {
 		const addMessageSpy = vi.spyOn(mode, "addMessageToChat");
 
+		const childrenBefore = mode.chatContainer.children.length;
 		mode.startPendingSubmission({ text: "cancel me" });
 		expect(mode.optimisticUserMessageSignature).toBe("cancel me\u00000");
+		expect(mode.chatContainer.children.length).toBeGreaterThan(childrenBefore);
 		mode.cancelPendingSubmission();
+		// The cancelled optimistic row leaves the transcript.
+		expect(mode.chatContainer.children).toHaveLength(childrenBefore);
 
-		// `cancelPendingSubmission` already rebuilds; after that, an explicit
-		// rebuild must not resurrect the cancelled message.
+		// After that, an explicit rebuild must not resurrect the cancelled message.
 		const callsAfterCancel = addMessageSpy.mock.calls.length;
 		mode.rebuildChatFromMessages();
 		expect(addMessageSpy).toHaveBeenCalledTimes(callsAfterCancel);

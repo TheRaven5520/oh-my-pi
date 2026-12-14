@@ -59,7 +59,7 @@ async function harness(timestamps: boolean, collabGuest = false, timeZone = "UTC
 	await ctx.init({ suppressWelcomeIntro: true });
 	await ctx.renderInitialMessages();
 	vi.spyOn(ctx, "rebuildChatFromMessages");
-	vi.spyOn(ctx.ui, "resetDisplay");
+	vi.spyOn(ctx.ui, "refreshHistory");
 	vi.spyOn(ctx, "showStatus").mockImplementation(() => {});
 	const run = (text: string) =>
 		executeBuiltinSlashCommand(text, {
@@ -85,7 +85,7 @@ afterEach(async () => {
 });
 
 describe("/time", () => {
-	it("toggles timestamps, then rebuilds and resets the display so committed rows change too", async () => {
+	it("toggles timestamps, then re-presents history in place so committed rows change too", async () => {
 		const { ctx, run, transcript } = await harness(false, false, "America/New_York");
 		expect(transcript()).toContain("A committed prompt");
 		expect(transcript()).not.toContain("12:34:56");
@@ -93,16 +93,17 @@ describe("/time", () => {
 		expect(await run("/time")).toBe(true);
 		expect(cfgDisplayTimestamps.get(ctx.settings)).toBe(true);
 		expect(chatTranscriptDisplayPreferences.showTimestamps).toBe(true);
-		expect(ctx.rebuildChatFromMessages).toHaveBeenCalledTimes(1);
-		expect(ctx.ui.resetDisplay).toHaveBeenCalledTimes(1);
+		// Labels are stamped at render time: no rebuild, one in-place history replay.
+		expect(ctx.rebuildChatFromMessages).not.toHaveBeenCalled();
+		expect(ctx.ui.refreshHistory).toHaveBeenCalledTimes(1);
 		expect(transcript()).toContain("12:34:56");
 		expect(ctx.showStatus).toHaveBeenLastCalledWith(expect.stringMatching(/^Timestamps on · E[SD]T$/));
 
 		await run("/time");
 		expect(cfgDisplayTimestamps.get(ctx.settings)).toBe(false);
 		expect(chatTranscriptDisplayPreferences.showTimestamps).toBe(false);
-		expect(ctx.rebuildChatFromMessages).toHaveBeenCalledTimes(2);
-		expect(ctx.ui.resetDisplay).toHaveBeenCalledTimes(2);
+		expect(ctx.rebuildChatFromMessages).not.toHaveBeenCalled();
+		expect(ctx.ui.refreshHistory).toHaveBeenCalledTimes(2);
 		expect(transcript()).toContain("A committed prompt");
 		expect(transcript()).not.toContain("12:34:56");
 	});
@@ -111,8 +112,7 @@ describe("/time", () => {
 		const { ctx, run } = await harness(false, true);
 		await run("/time on");
 		expect(cfgDisplayTimestamps.get(ctx.settings)).toBe(true);
-		expect(ctx.rebuildChatFromMessages).toHaveBeenCalledTimes(1);
-		expect(ctx.ui.resetDisplay).toHaveBeenCalledTimes(1);
+		expect(ctx.ui.refreshHistory).toHaveBeenCalledTimes(1);
 		expect(ctx.showStatus).not.toHaveBeenCalledWith(expect.stringContaining("host-only"));
 	});
 });

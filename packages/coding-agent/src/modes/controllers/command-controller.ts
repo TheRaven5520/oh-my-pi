@@ -41,6 +41,7 @@ import { memoryStatsUnavailableMessage, resolveMemoryBackend } from "../../memor
 import { BashExecutionComponent, bashPtyViewport } from "@oh-my-pi/pi-tui/chat/bash-execution";
 import { appKey } from "@oh-my-pi/pi-tui/chrome/keybinding-hints";
 import { BorderedLoader } from "@oh-my-pi/pi-tui/overlays/bordered-loader";
+import { showFullscreenOverlay } from "@oh-my-pi/pi-tui/overlays/fullscreen";
 import { EvalExecutionComponent } from "@oh-my-pi/pi-tui/chat/eval-execution";
 import { MoveOverlay, type MoveOverlayResult } from "@oh-my-pi/pi-tui/overlays/move-overlay";
 import { moveDirectorySource } from "../move-directory-source";
@@ -350,14 +351,7 @@ export class CommandController {
 		} else if (report.heightAt(terminal.columns) > inline) {
 			fullScreen = true;
 			report.holdFocus();
-			this.#reportSheet = this.ctx.ui.showOverlay(report, {
-				anchor: "bottom-center",
-				width: "100%",
-				maxHeight: "100%",
-				margin: 0,
-				fullscreen: true,
-			});
-			this.ctx.ui.setFocus(report);
+			this.#reportSheet = showFullscreenOverlay(this.ctx.ui, report);
 		} else {
 			this.ctx.reportContainer.addChild(report);
 			this.#reportOpenedAtBottom = openedAtBottom;
@@ -2080,9 +2074,10 @@ export class CommandController {
 				return;
 			}
 
-			// Rebuild chat from the session, which now shows the handoff compaction divider.
+			// Rebuild chat from the session, which now shows the handoff compaction
+			// divider; the replay replaces the transcript, so it clears scrollback.
 			this.ctx.clearTransientSessionUi();
-			await this.ctx.renderInitialMessages();
+			await this.ctx.renderInitialMessages({ clearTerminalHistory: true });
 			this.ctx.statusLine.invalidate();
 			this.ctx.updateEditorBorderColor();
 			await this.ctx.reloadTodos();
@@ -2115,7 +2110,7 @@ export class CommandController {
 			this.#finishHandoffUi(handoffLoader);
 			await this.ctx.flushCompactionQueue({ willRetry: false });
 		}
-		this.ctx.ui.requestRender(true, { clearScrollback: true });
+		this.ctx.ui.requestRender();
 	}
 
 	#finishHandoffUi(handoffLoader: Loader): void {

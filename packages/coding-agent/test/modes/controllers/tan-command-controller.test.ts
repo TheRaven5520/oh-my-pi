@@ -12,6 +12,7 @@ import type { InteractiveModeContext } from "@oh-my-pi/pi-coding-agent/modes/typ
 import { AgentRegistry, MAIN_AGENT_ID } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import type { CreateAgentSessionOptions, CreateAgentSessionResult } from "@oh-my-pi/pi-coding-agent/sdk";
 import * as sdkModule from "@oh-my-pi/pi-coding-agent/sdk";
+import { type CustomMessagePayload, normalizeCustomMessagePayload } from "@oh-my-pi/pi-coding-agent/session/messages";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { TempDir } from "@oh-my-pi/pi-utils";
 
@@ -125,7 +126,9 @@ function createContext(overrides?: {
 			return overrides?.register ? overrides.register(run, options) : "job-123";
 		},
 	);
+	const messages: AgentMessage[] = [];
 	const session = {
+		messages,
 		isStreaming: overrides?.isStreaming ?? false,
 		agent: { promptCacheKey: overrides?.parentPromptCacheKey },
 		model: overrides?.model ?? model,
@@ -140,8 +143,12 @@ function createContext(overrides?: {
 		effectiveExtensionRoots: overrides?.effectiveExtensionRoots,
 		extensionPaths: overrides?.extensionPaths,
 		getAgentId: vi.fn(() => overrides?.agentId),
-		sendCustomMessage: vi.fn(async () => {
+		// Mirrors the idle `nextTurn` append: state gains the message, no events fire.
+		sendCustomMessage: vi.fn(async (payload: CustomMessagePayload) => {
 			sequence.push("sendCustomMessage");
+			if (!overrides?.isStreaming) {
+				messages.push({ role: "custom", ...normalizeCustomMessagePayload(payload), timestamp: Date.now() });
+			}
 		}),
 	} as unknown as InteractiveModeContext["session"];
 	const parentArtifactsDir = parentFile.slice(0, -6);
@@ -162,12 +169,15 @@ function createContext(overrides?: {
 	} as unknown as SessionManager;
 	const ctx = {
 		session,
+		viewSession: session,
 		sessionManager,
 		settings: Settings.isolated({ "task.enableLsp": true }),
 		showStatus: vi.fn(),
 		showWarning: vi.fn(),
 		showError: vi.fn(),
+		addMessageToChat: vi.fn(() => []),
 		rebuildChatFromMessages: vi.fn(),
+		ui: { requestRender: vi.fn() },
 	} as unknown as InteractiveModeContext;
 	return {
 		tempDir,
@@ -261,7 +271,10 @@ describe("TanCommandController", () => {
 			}),
 			{ triggerTurn: false, deliverAs: "nextTurn" },
 		);
-		expect(harness.ctx.rebuildChatFromMessages).toHaveBeenCalled();
+		// The idle append emits no events: exactly that row is painted, no rebuild.
+		expect(harness.ctx.addMessageToChat).toHaveBeenCalledWith(harness.ctx.session.messages.at(-1));
+		expect(harness.ctx.session.messages.at(-1)).toMatchObject({ customType: "background-tan-dispatch" });
+		expect(harness.ctx.rebuildChatFromMessages).not.toHaveBeenCalled();
 		expect(harness.ctx.showStatus).toHaveBeenCalledWith("Dispatched background tan job-123");
 	});
 

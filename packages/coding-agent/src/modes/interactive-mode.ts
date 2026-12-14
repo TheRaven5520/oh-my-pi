@@ -1,6 +1,7 @@
 import type { ToolDisplayState } from "@oh-my-pi/pi-tui/chrome/tool-activity";
 import type { CentralCommandInfo } from "@oh-my-pi/pi-tui/apps/central/types";
 import { formatModelSelectorValue } from "@oh-my-pi/pi-tui/overlays/model-selector";
+import { showFullscreenOverlay } from "@oh-my-pi/pi-tui/overlays/fullscreen";
 /**
  * Interactive mode for the coding agent.
  * Handles TUI rendering and user interaction, delegating business logic to AgentSession.
@@ -638,17 +639,19 @@ function readPersistedToolNames(value: unknown): string[] | undefined {
 	return value as string[];
 }
 
+/**
+ * Cheapest tests first: the setting (off by default) and the explicit-mode scan
+ * short-circuit before the O(branch) context build that tests emptiness.
+ */
 export function shouldEnterPlanModeOnStartup(
 	sessionManager: Pick<SessionManager, "buildSessionContext" | "getEntries">,
 	sessionSettings: Settings,
 ): boolean {
-	const hasConversationContext = sessionManager.buildSessionContext().messages.length > 0;
-	const hasExplicitMode = sessionManager.getEntries().some(entry => entry.type === "mode_change");
 	return (
-		!hasConversationContext &&
-		!hasExplicitMode &&
 		cfgPlanDefaultOnStartup.get(sessionSettings) &&
-		cfgPlanEnabled.get(sessionSettings)
+		cfgPlanEnabled.get(sessionSettings) &&
+		!sessionManager.getEntries().some(entry => entry.type === "mode_change") &&
+		sessionManager.buildSessionContext().messages.length === 0
 	);
 }
 
@@ -2178,7 +2181,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.#applyVimMode(this.editor);
 		this.editor.viewportRowsProvider = () => this.ui.terminal.rows;
 		this.editor.onAutocompleteCancel = () => {
-			this.ui.requestRender(true);
+			this.ui.requestRender();
 		};
 		this.editor.onAutocompleteUpdate = () => {
 			this.ui.requestRender();
@@ -2586,6 +2589,17 @@ export class InteractiveMode implements InteractiveModeContext {
 				if (!paused) this.ui.requestRender();
 			}),
 		);
+		// The dock does not tick while it has nothing to show; a newly registered
+		// background job repaints it on the next turn of the event loop.
+		const jobManager = this.session.asyncJobManager;
+		if (jobManager) {
+			this.#eventBusUnsubscribers.push(
+				jobManager.onRegister(() => {
+					this.#cancelSubagentPreviewTick();
+					this.#armSubagentPreviewTick(0);
+				}),
+			);
+		}
 		// Let the transient todo tool result light up pending todos executed by a
 		// live subagent, matching the sticky HUD's active set (#5873).
 		setActiveTodoDescriptionsProvider(() => this.#getActiveSubagentDescriptions());
@@ -3539,6 +3553,21 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.#optimisticUserMessageComponents = [];
 	}
 
+	/**
+	 * Takes back never-persisted optimistic user rows. Live rows are removed in
+	 * place; a transcript rebuild (which replays only committed messages) runs
+	 * only when the rows are untracked or one already retired into committed
+	 * scrollback.
+	 */
+	#retractOptimisticUserRows(components: readonly Component[]): void {
+		const present = components.filter(component => this.chatContainer.children.includes(component));
+		if (components.length === 0 || !present.every(component => this.chatContainer.canRemoveBlock(component))) {
+			this.rebuildChatFromMessages();
+			return;
+		}
+		for (const component of present) this.chatContainer.removeChild(component);
+	}
+
 	replaceOptimisticUserMessage(
 		message: AgentMessage,
 		options?: { imageLinks?: readonly (string | undefined)[] },
@@ -3691,6 +3720,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		submission.cancelled = true;
 		this.#pendingSubmittedInput = undefined;
 		this.#pendingSubmissionPreservesDraft = false;
+		const optimisticComponents = this.#optimisticUserMessageComponents;
 		this.clearOptimisticUserMessage();
 		this.#pendingWorkingMessage = undefined;
 		if (submission.customType === "goal-continuation") {
@@ -3714,7 +3744,7 @@ export class InteractiveMode implements InteractiveModeContext {
 				...this.editor.pendingImageLinks,
 			];
 			this.editor.imageLinks = this.editor.pendingImageLinks;
-			this.rebuildChatFromMessages();
+			this.#retractOptimisticUserRows(optimisticComponents);
 			this.editor.setCollapsedText(recoveredText);
 		}
 		this.updateEditorBorderColor();
@@ -3729,12 +3759,13 @@ export class InteractiveMode implements InteractiveModeContext {
 	 * transcript row and put the typed text back in the editor for editing.
 	 */
 	#restoreDroppedPrompt(prompt: DroppedPrompt): void {
+		const optimisticComponents = this.#optimisticUserMessageComponents;
 		this.clearOptimisticUserMessage();
 		this.#pendingWorkingMessage = undefined;
 		if (this.loadingAnimation) {
 			this.#stopLoadingAnimation(true);
 		}
-		this.rebuildChatFromMessages();
+		this.#retractOptimisticUserRows(optimisticComponents);
 		// The drop arrives asynchronously (after the abort settles); never clobber
 		// a draft the user has already started typing in the meantime.
 		if (!this.editor.getText().trim()) {
@@ -3821,6 +3852,8 @@ export class InteractiveMode implements InteractiveModeContext {
 		const any = (...ids: (keyof LiveUiSettings)[]) => ids.some(id => !Bun.deepEquals(next[id], previous[id]));
 		let rebuildChat = false;
 		let resetDisplay = false;
+		// Render-time presentation changes: retired rows are re-presented in place.
+		let refreshHistory = false;
 
 		if (
 			any(
@@ -3869,7 +3902,7 @@ export class InteractiveMode implements InteractiveModeContext {
 				}
 			}
 			if (!visible) this.ui.clearInlineImages();
-			this.ui.requestRender(true);
+			this.ui.requestRender();
 		}
 		const hideThinkingBlock = cfgHideThinkingBlock.get(this.settings);
 		if (any("hideThinkingBlock") && hideThinkingBlock !== this.hideThinkingBlock) {
@@ -3877,7 +3910,7 @@ export class InteractiveMode implements InteractiveModeContext {
 			for (const child of this.chatContainer.children) {
 				if (child instanceof AssistantMessageComponent) child.setHideThinkingBlock(this.effectiveHideThinkingBlock);
 			}
-			this.ui.requestRender(true);
+			refreshHistory = true;
 		}
 		const proseOnlyThinking = cfgProseOnlyThinking.get(this.settings);
 		if (any("proseOnlyThinking") && proseOnlyThinking !== this.proseOnlyThinking) {
@@ -3885,24 +3918,26 @@ export class InteractiveMode implements InteractiveModeContext {
 			for (const child of this.chatContainer.children) {
 				if (child instanceof AssistantMessageComponent) child.setProseOnlyThinking(proseOnlyThinking);
 			}
-			this.ui.requestRender(true);
+			refreshHistory = true;
 		}
 
 		// Usage-row detection, compacted-history collapse, and markdown render
 		// options are baked in at build time: rebuild, then retire rows already
-		// committed to native scrollback.
+		// committed to native scrollback. The time zone is too: each block caches
+		// its formatted clock time.
 		if (
 			any(
 				"display.cacheMissMarker",
 				"display.collapseCompacted",
 				"display.showTokenUsage",
 				"display.showTurnTime",
-				"display.timestamps",
 				"display.timeZone",
 			)
 		) {
 			rebuildChat = true;
 		}
+		// `/time` labels are stamped onto rows at render time.
+		if (any("display.timestamps")) refreshHistory = true;
 		if (any("tui.renderMermaid")) {
 			setMarkdownMermaidRendering(cfgTuiRenderMermaid.get(this.settings));
 			rebuildChat = true;
@@ -3910,13 +3945,16 @@ export class InteractiveMode implements InteractiveModeContext {
 		if (any("tui.mathRenderer")) {
 			const renderer = cfgTuiMathRenderer.get(this.settings);
 			setMarkdownMathRenderer(renderer);
-			rebuildChat = true;
 			if (renderer === "mathjax") {
-				void initializeMathJaxRenderer().then(initialized => {
-					if (!initialized || this.isShuttingDown) return;
+				// One replay once MathJax settles, not one now and another on resolve.
+				void initializeMathJaxRenderer().then(() => {
+					if (this.isShuttingDown) return;
 					this.ui.invalidate();
+					this.rebuildChatFromMessages();
 					this.ui.resetDisplay();
 				});
+			} else {
+				rebuildChat = true;
 			}
 		}
 		if (any("tui.textSizing")) {
@@ -3953,7 +3991,7 @@ export class InteractiveMode implements InteractiveModeContext {
 				"git.enabled",
 			)
 		) {
-			this.#syncStatusLineSettings();
+			this.statusLine.reloadSettings();
 			this.ui.requestRender();
 		}
 		if (any("statusLine.sessionAccent")) this.#handleSessionAccentInputsChanged();
@@ -3964,23 +4002,11 @@ export class InteractiveMode implements InteractiveModeContext {
 		}
 
 		if (rebuildChat) this.rebuildChatFromMessages();
+		if (refreshHistory) this.chatContainer.resetStableEmission();
 		if (rebuildChat || resetDisplay) this.ui.resetDisplay();
+		else if (refreshHistory) this.ui.refreshHistory();
 	}
 
-	#syncStatusLineSettings(): void {
-		this.statusLine.updateSettings({
-			preset: cfgStatusLinePreset.get(settings),
-			leftSegments: cfgStatusLineLeftSegments.get(settings),
-			rightSegments: cfgStatusLineRightSegments.get(settings),
-			separator: cfgStatusLineSeparator.get(settings),
-			showHookStatus: cfgStatusLineShowHookStatus.get(settings),
-			sessionAccent: cfgStatusLineSessionAccent.get(settings),
-			transparent: cfgStatusLineTransparent.get(settings),
-			segmentOptions: cfgStatusLineSegmentOptions.get(settings),
-			compactThinkingLevel: cfgStatusLineCompactThinkingLevel.get(settings),
-			contextLine: cfgStatusLineContextLine.get(settings),
-		});
-	}
 	syncComposerShape(): void {
 		const shape = cfgComposerShape.get(settings);
 		const style = getComposerStyle(shape);
@@ -4943,10 +4969,8 @@ export class InteractiveMode implements InteractiveModeContext {
 		const changed = lineCount !== this.#subagentDockRenderedLineCount;
 		this.#subagentDockRenderedLineCount = lineCount;
 		if (!view) {
+			// No tick: registry, observer, job-registration and turn events repaint it.
 			this.subagentContainer.clear();
-			if (cfgDisplayPinnedAgents.get(settings) !== "off" && this.session.asyncJobManager) {
-				this.#armSubagentPreviewTick(SUBAGENT_DOCK_TICK_MS);
-			}
 			return changed;
 		}
 		// Native receives the same filtered rows as the text dock.
@@ -5814,15 +5838,7 @@ export class InteractiveMode implements InteractiveModeContext {
 			},
 		);
 		this.#planReviewOverlay = overlay;
-		this.#planReviewOverlayHandle = this.ui.showOverlay(overlay, {
-			anchor: "bottom-center",
-			width: "100%",
-			maxHeight: "100%",
-			margin: 0,
-			fullscreen: true,
-		});
-		this.ui.setFocus(overlay);
-		this.ui.requestRender();
+		this.#planReviewOverlayHandle = showFullscreenOverlay(this.ui, overlay);
 		return promise;
 	}
 
@@ -7964,7 +7980,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		nextEditor.modelMentionSelector = agent => this.session.modelMentions.find(m => m.agent === agent)?.selector;
 		nextEditor.fileHyperlink = (filePath, text) => fileHyperlink(filePath, text, { line: 1 });
 		nextEditor.onAutocompleteCancel = () => {
-			this.ui.requestRender(true);
+			this.ui.requestRender();
 		};
 		nextEditor.onAutocompleteUpdate = () => {
 			this.ui.requestRender();

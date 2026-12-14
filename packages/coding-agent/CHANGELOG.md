@@ -1,6 +1,11 @@
 # Changelog
 
 ## [Unreleased]
+- An idle extension `sendMessage`, a `/tan` dispatch, and Esc-cancelling or dropping a just-submitted prompt now add or remove only the affected transcript row instead of rebuilding the whole chat.
+- Toggling `display.timestamps`, `hideThinkingBlock` or `proseOnlyThinking` (and thinking-level changes that flip thinking visibility) re-presents history in place instead of rebuilding the chat; rows already in scrollback now update too. Switching `tui.mathRenderer` to MathJax replays once, after MathJax loads, instead of twice.
+- `/handoff` and auto-handoff replay the transcript once instead of twice; deleting the active session no longer issues a second clearing replay.
+- The agents dock no longer wakes every second while it has nothing to show; a new background job repaints it as it registers.
+- The startup plan-mode check builds the session context only when `plan.defaultOnStartup` is on and no mode was chosen; the custom-message dedupe set keeps a 64-bit hash per message instead of its full text.
 - With tool activity hidden (Ctrl+O `hidden`), a running turn always shows what it is doing where the hidden Thinking pulse sits: the same starburst in Claude orange with the running tool's intent and its elapsed time while tools run, and Thinking while the model reasons. It disappears when the turn ends, and keeps the same blank row above it as the Thinking pulse.
 - A message from a parent agent that is steered into a running turn now shows as an IRC card (sender and body) instead of a user message containing the raw `[Wait interrupted by message]` template, live and when a session is reopened.
 - `/background [--name <name>] "<input>"` sends the input to a persistent background chat (`background-<name>`, or `background`) shown in the agents panel, creating it from the current chat on first use and steering it when it is mid-turn. It works unattended, can `read history://Main` and message main for context, and posts nothing into the main chat when done. Like `/fork`, it closes when the main session changes.

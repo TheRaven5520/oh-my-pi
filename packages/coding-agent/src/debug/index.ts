@@ -17,6 +17,7 @@ import {
 	type TerminalNotification,
 	Text,
 } from "@oh-my-pi/pi-tui";
+import { showFullscreenOverlay } from "@oh-my-pi/pi-tui/overlays/fullscreen";
 import { getSessionsDir } from "@oh-my-pi/pi-utils";
 import { editorKey } from "@oh-my-pi/pi-tui/chrome/keybinding-hints";
 import { DynamicBorder } from "@oh-my-pi/pi-tui/chrome/dynamic-border";
@@ -364,14 +365,7 @@ export class DebugSelectorComponent extends OverlayPanel {
 				},
 			});
 
-			overlay = this.ctx.ui.showOverlay(viewer, {
-				anchor: "top-left",
-				width: "100%",
-				maxHeight: "100%",
-				margin: 0,
-				fullscreen: true,
-			});
-			this.ctx.ui.setFocus(viewer);
+			overlay = showFullscreenOverlay(this.ctx.ui, viewer, "top-left");
 		} catch (err) {
 			this.ctx.showError(`Failed to read logs: ${err instanceof Error ? err.message : String(err)}`);
 		}
@@ -396,15 +390,7 @@ export class DebugSelectorComponent extends OverlayPanel {
 			onUpdate: () => this.ctx.ui.requestRender(),
 		});
 
-		overlay = this.ctx.ui.showOverlay(viewer, {
-			anchor: "top-left",
-			width: "100%",
-			maxHeight: "100%",
-			margin: 0,
-			fullscreen: true,
-		});
-		this.ctx.ui.setFocus(viewer);
-		this.ctx.ui.requestRender();
+		overlay = showFullscreenOverlay(this.ctx.ui, viewer, "top-left");
 	}
 
 	async #handleStartRemoteDebugger(): Promise<void> {

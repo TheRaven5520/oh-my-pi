@@ -146,14 +146,15 @@ interface ApprovalPreviewGate {
  * Render-dedupe key for a custom/hook message. The same message can arrive twice
  * (an IRC relay plus its message_start). Timestamp alone is not unique: batched
  * cards — e.g. advisor notes flushed together at the end of a turn — share one
- * millisecond, so the content distinguishes them.
+ * millisecond, so the content distinguishes them. Hashed so the session-long
+ * dedupe set holds a fixed-size key per message, not its full text.
  */
 function customMessageSignature(message: {
 	role: string;
 	customType?: string;
 	timestamp?: number;
 	content?: unknown;
-}): string {
+}): bigint {
 	const content =
 		typeof message.content === "string"
 			? message.content
@@ -162,7 +163,7 @@ function customMessageSignature(message: {
 						.map(part => (part && typeof part === "object" && "text" in part ? String(part.text) : ""))
 						.join("")
 				: "";
-	return `${message.role}:${message.customType}:${message.timestamp}:${content}`;
+	return Bun.hash.wyhash(`${message.role}:${message.customType}:${message.timestamp}:${content}`);
 }
 
 export class EventController {
@@ -180,7 +181,7 @@ export class EventController {
 	// emits one read per completion — does not break it, so a run of consecutive
 	// reads collapses into one group even across completion boundaries.
 	#lastVisibleBlockCount = 0;
-	#renderedCustomMessages = new Set<string>();
+	#renderedCustomMessages = new Set<bigint>();
 	#lastIntent: string | undefined = undefined;
 	#backgroundTaskCallIds = new Set<string>();
 	/** Tool calls whose approval prompt drove the title into `attention`; cleared
@@ -259,10 +260,10 @@ export class EventController {
 	// In-flight ephemeral recap turn; aborted by #cancelIdleRecap when any
 	// activity (new turn, compaction, editor draft) supersedes the idle recap.
 	#idleRecapAbort?: AbortController;
-	#ircExpiryTimers = new Map<string, NodeJS.Timeout>();
+	#ircExpiryTimers = new Map<bigint, NodeJS.Timeout>();
 	// Insertion-ordered IRC cards not yet retired; values are the transcript
 	// components each card contributed (see #retireIrcCard for the guard).
-	#liveIrcCards = new Map<string, Component[]>();
+	#liveIrcCards = new Map<bigint, Component[]>();
 	// Most recent `wait` tool block whose result still had every watched job
 	// running. Kept un-finalized (live) so the next `wait` call displaces it —
 	// one persistent poll instead of a stack of "waiting on N jobs" frames —
@@ -386,10 +387,10 @@ export class EventController {
 				this.ctx.statusLine.invalidate();
 				this.ctx.updateEditorBorderColor();
 				const hideThinking = this.ctx.effectiveHideThinkingBlock;
-				// Only do the expensive full resetDisplay when the effective
-				// visibility actually changed. Auto-classification (e.g. high→medium)
-				// emits thinking_level_changed without changing visibility — a full
-				// terminal replay for those would be disruptive.
+				// Only replay history when the effective visibility actually changed.
+				// Auto-classification (e.g. high→medium) emits thinking_level_changed
+				// without changing visibility — a history replay for those would be
+				// wasted work.
 				if (hideThinking === this.#prevHideThinking) {
 					this.ctx.ui.requestRender();
 					return;
@@ -405,7 +406,10 @@ export class EventController {
 					this.ctx.streamingComponent.setHideThinkingBlock(hideThinking);
 					this.#streamingReveal.resyncVisibility();
 				}
-				this.ctx.ui.requestRender(true);
+				// Rows already retired into history keep the old visibility until
+				// re-emitted; re-present them in place.
+				this.ctx.chatContainer.resetStableEmission();
+				this.ctx.ui.refreshHistory();
 			},
 			goal_updated: async () => {},
 			// The TUI already refreshes the pending-messages bar at every queue
@@ -1230,7 +1234,7 @@ export class EventController {
 			if (!event.message.synthetic) {
 				this.ctx.updatePendingMessagesDisplay();
 			}
-			this.ctx.ui.requestRender(true);
+			this.ctx.ui.requestRender();
 		} else if (event.message.role === "developer") {
 			// A run-initiating synthetic developer prompt (auto-continue, or a
 			// queued follow-up drained inside the current run — plan approval, /goal)
@@ -1291,7 +1295,7 @@ export class EventController {
 		this.ctx.ui.requestRender();
 	}
 
-	#scheduleIrcExpiry(signature: string, components: Component[]): void {
+	#scheduleIrcExpiry(signature: bigint, components: Component[]): void {
 		if (components.length === 0 || this.#ircExpiryTimers.has(signature)) return;
 		const timer = setTimeout(() => {
 			this.#ircExpiryTimers.delete(signature);
@@ -1307,7 +1311,7 @@ export class EventController {
 	 * active. Pending or committed entries already belong to an immutable
 	 * ordered history batch and remain as final history.
 	 */
-	#retireIrcCard(signature: string): void {
+	#retireIrcCard(signature: bigint): void {
 		const components = this.#liveIrcCards.get(signature);
 		this.#liveIrcCards.delete(signature);
 		if (!components) return;
@@ -1321,7 +1325,7 @@ export class EventController {
 	}
 
 	/** Evict oldest live-region cards beyond {@link MAX_LIVE_IRC_CARDS}. */
-	#enforceIrcCardCap(latestSignature: string): void {
+	#enforceIrcCardCap(latestSignature: bigint): void {
 		while (this.#liveIrcCards.size > MAX_LIVE_IRC_CARDS) {
 			const oldest = this.#liveIrcCards.keys().next().value;
 			if (oldest === undefined || oldest === latestSignature) return;
@@ -2568,10 +2572,10 @@ export class EventController {
 		} else if (isHandoffAction) {
 			this.ctx.clearTransientSessionUi();
 			this.ctx.lastAssistantUsage = undefined;
-			await this.ctx.renderInitialMessages();
+			// The handoff replaces the transcript: one replay that clears scrollback.
+			await this.ctx.renderInitialMessages({ clearTerminalHistory: true });
 			this.ctx.statusLine.invalidate();
 			await this.ctx.reloadTodos();
-			this.ctx.ui.requestRender(true, { clearScrollback: true });
 			this.ctx.showStatus("Auto-handoff completed");
 		} else if (event.skipped) {
 			// Benign skip: no model selected, no candidate models available, or nothing
