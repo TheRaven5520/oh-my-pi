@@ -310,6 +310,78 @@ describe("official OpenAI leaked thinking healing exemption", () => {
 	});
 });
 
+describe("SpriliCred leaked thinking healing gate", () => {
+	// SpriliCred's OpenAI route relays OpenAI's structured reasoning, so GPT
+	// rows skip the central healer; any other lineage on that provider id, and
+	// the OpenRouter relay (even for an OpenAI model), stay healed.
+	const leaked = "```thinking\nWeigh the options.\n```\nFinal answer.";
+	function responsesModel(provider: string, id: string): Model<"openai-responses"> {
+		return buildModel({
+			id,
+			name: id,
+			api: "openai-responses",
+			provider,
+			baseUrl: "https://sprilicred.example/v1",
+			reasoning: true,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 272_000,
+			maxTokens: 8_192,
+		});
+	}
+	function responsesReply(text: string): FetchImpl {
+		const message = { type: "message", id: "msg_1", role: "assistant" };
+		return mockFetch([
+			{
+				type: "response.output_item.added",
+				output_index: 0,
+				item: { ...message, status: "in_progress", content: [] },
+			},
+			{
+				type: "response.content_part.added",
+				item_id: "msg_1",
+				output_index: 0,
+				content_index: 0,
+				part: { type: "output_text", text: "", annotations: [] },
+			},
+			{ type: "response.output_text.delta", item_id: "msg_1", output_index: 0, content_index: 0, delta: text },
+			{
+				type: "response.output_item.done",
+				output_index: 0,
+				item: { ...message, status: "completed", content: [{ type: "output_text", text, annotations: [] }] },
+			},
+			{
+				type: "response.completed",
+				response: {
+					status: "completed",
+					usage: {
+						input_tokens: 1,
+						output_tokens: 1,
+						total_tokens: 2,
+						input_tokens_details: { cached_tokens: 0 },
+					},
+				},
+			},
+		]);
+	}
+	async function blockTypes(model: Model<"openai-responses">): Promise<string[]> {
+		const result = await stream(model, baseContext(), { apiKey: "test", fetch: responsesReply(leaked) }).result();
+		return result.content.map(block => block.type);
+	}
+
+	it("leaves a GPT model's fence as visible text on sprilicred-openai", async () => {
+		expect(await blockTypes(responsesModel("sprilicred-openai", "gpt-6-astra"))).toEqual(["text"]);
+	});
+
+	it("heals a non-OpenAI model kept under sprilicred-openai", async () => {
+		expect(await blockTypes(responsesModel("sprilicred-openai", "glm-5.3"))).toContain("thinking");
+	});
+
+	it("heals the OpenRouter relay even for an OpenAI model", async () => {
+		expect(await blockTypes(responsesModel("sprilicred-openrouter", "openai/gpt-6-astra"))).toContain("thinking");
+	});
+});
+
 describe("google-gemini-cli leaked thinking healing", () => {
 	it("lifts a leaked Gemini thinking fence before a native tool call", async () => {
 		const model = geminiCliModel();
@@ -722,6 +794,21 @@ describe("StreamMarkupHealing thinking pattern", () => {
 		expect(events.filter(e => e.type === "thinkingEnd")).toHaveLength(1);
 		const thinking = events.map(e => (e.type === "thinkingDelta" ? e.delta : "")).join("");
 		expect(thinking).toBe("x\n");
+	});
+
+	it("streams a fenced code line before its newline, holding only a possible closing fence", () => {
+		const scanner = new ThinkingInbandScanner();
+		scanner.feed("```js\n");
+		expect(scanner.feed("const x = 1;")).toEqual([{ type: "text", text: "const x = 1;" }]);
+		expect(scanner.feed("\n  ``")).toEqual([{ type: "text", text: "\n" }]);
+		const rest = [...scanner.feed(`\`\n<${"think"}>s</${"think"}>after`), ...scanner.flush()];
+		expect(rest).toEqual([
+			{ type: "text", text: "  ```\n" },
+			{ type: "thinkingStart" },
+			{ type: "thinkingDelta", delta: "s" },
+			{ type: "thinkingEnd", thinking: "s" },
+			{ type: "text", text: "after" },
+		]);
 	});
 });
 describe("Kimi K2 leaked markup healing", () => {

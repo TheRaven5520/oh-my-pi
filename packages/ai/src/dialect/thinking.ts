@@ -70,6 +70,12 @@ export class ThinkingInbandScanner implements InbandScanner {
 	/** True when {@link #codeTicks} opened a fenced block (closes on a fence line), not an inline span. */
 	#codeFenced = false;
 	/**
+	 * True inside a fenced block once the current (unterminated) line can no
+	 * longer become a closing fence line: its text is emitted as it streams, and
+	 * fence matching resumes after the next newline.
+	 */
+	#codeLineIsText = false;
+	/**
 	 * Leading-space count on the current output line, or -1 once a non-space
 	 * character has appeared. Starts at 0 (line start) so a fence opening the
 	 * stream — or one indented ≤3 spaces, as CommonMark allows — is recognized.
@@ -180,6 +186,14 @@ export class ThinkingInbandScanner implements InbandScanner {
 	 */
 	#emitCode(final: boolean, events: InbandScanEvent[]): boolean {
 		if (this.#codeFenced) {
+			if (this.#codeLineIsText) {
+				const nl = this.#buffer.indexOf("\n");
+				const lineEnd = nl === -1 ? this.#buffer.length : nl + 1;
+				this.#emitText(this.#buffer.slice(0, lineEnd), events);
+				this.#buffer = this.#buffer.slice(lineEnd);
+				if (nl === -1 && !final) return false;
+				this.#codeLineIsText = false;
+			}
 			const end = findFenceCloseEnd(this.#buffer, this.#codeTicks, final);
 			if (end !== -1) {
 				this.#emitText(this.#buffer.slice(0, end), events);
@@ -195,11 +209,18 @@ export class ThinkingInbandScanner implements InbandScanner {
 				this.#codeFenced = false;
 				return false;
 			}
-			// Stream committed lines; hold only the last (possibly partial) fence line.
-			const lastNl = this.#buffer.lastIndexOf("\n");
-			if (lastNl !== -1) {
-				this.#emitText(this.#buffer.slice(0, lastNl + 1), events);
-				this.#buffer = this.#buffer.slice(lastNl + 1);
+			// Stream committed lines. Hold the last partial line only while it can
+			// still grow into a fence line; otherwise stream it too and skip fence
+			// matching until its newline, so a long code line costs O(length).
+			const lineStart = this.#buffer.lastIndexOf("\n") + 1;
+			const partial = this.#buffer.slice(lineStart).trim();
+			if (partial.length === 0 || isAllBackticks(partial)) {
+				this.#emitText(this.#buffer.slice(0, lineStart), events);
+				this.#buffer = this.#buffer.slice(lineStart);
+			} else {
+				this.#emitText(this.#buffer, events);
+				this.#buffer = "";
+				this.#codeLineIsText = true;
 			}
 			return false;
 		}
