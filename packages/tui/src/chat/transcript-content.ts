@@ -8,19 +8,37 @@ import { getWidthConfigEpoch, sliceByColumn, visibleWidth, wrapTextWithAnsi } fr
 const CONTENT_GUTTER = "  ";
 const indentedRows = new WeakMap<readonly string[], readonly string[]>();
 
+/** Image payloads and empty structural rows must remain byte-identical. */
+function indentRow(row: string): string {
+	return row === "" || TERMINAL.isImageLine(row) ? row : CONTENT_GUTTER + row;
+}
+
 function indentContent(rows: readonly string[]): readonly string[] {
 	const cached = indentedRows.get(rows);
 	if (cached) return cached;
-	// Image payloads and empty structural rows must remain byte-identical.
-	const result = rows.map(row => (row === "" || TERMINAL.isImageLine(row) ? row : CONTENT_GUTTER + row));
+	const result = rows.map(indentRow);
 	indentedRows.set(rows, result);
 	return result;
 }
 
 /** Markdown owns relative indentation; the transcript owns its outside gutter. */
 export class TranscriptMarkdown extends Markdown {
+	#source: readonly string[] | undefined;
+	#indented: readonly string[] = [];
+
 	override render(width: number): readonly string[] {
-		return indentContent(super.render(Math.max(1, width - CONTENT_GUTTER.length)));
+		const rows = super.render(Math.max(1, width - CONTENT_GUTTER.length));
+		if (rows === this.#source) return this.#indented;
+		// A streaming render repeats its frozen prefix as the same row strings;
+		// reusing their indented strings keeps those rows identical frame to
+		// frame, so the transcript's append-only checks compare references.
+		const source = this.#source;
+		const indented = this.#indented;
+		this.#indented = rows.map((row, index) =>
+			source !== undefined && row === source[index] ? indented[index]! : indentRow(row),
+		);
+		this.#source = rows;
+		return this.#indented;
 	}
 }
 

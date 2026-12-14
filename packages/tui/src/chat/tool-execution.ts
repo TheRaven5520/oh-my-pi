@@ -495,6 +495,10 @@ export class ToolExecutionComponent extends Container {
 	// so a collapsed block never renders its child tree on an unchanged frame.
 	#compactRows: readonly string[] = [];
 	#compactKey: string | undefined;
+	// First non-blank row of the custom call renderer's output, kept per child
+	// render array: spinner ticks rebuild the card without changing it.
+	#customHeaderSource: readonly string[] | undefined;
+	#customHeaderRow: string | undefined;
 	// Non-blank output lines behind the collapsed summary, recounted only when
 	// the memoized #getTextOutput() string or the result details the renderer's
 	// visibleOutput() reads change (a running block's spinner re-keys the card
@@ -883,7 +887,9 @@ export class ToolExecutionComponent extends Container {
 	tickSpinner(frame: number): void {
 		this.#spinnerFrame = frame;
 		this.#renderState.spinnerFrame = frame;
-		this.#ui.requestComponentRender(this);
+		// A hidden block renders no rows: keep its glyph in phase, but a frame
+		// for it would repaint nothing.
+		if (this.#toolActivityVisible && this.#allocation > 0) this.#ui.requestComponentRender(this);
 	}
 
 	#updateTodoStrikeAnimation(): void {
@@ -1520,9 +1526,15 @@ export class ToolExecutionComponent extends Container {
 		// Custom renderers own their headline: while an extension/custom
 		// `renderCall` is on the card, its first rendered row is the collapsed
 		// header. Every input that call reads is in the compact key.
-		const customHeader = this.#usesCustomCallRenderer()
-			? super.render(width).find(row => Bun.stripANSI(row).trim().length > 0)
-			: undefined;
+		let customHeader: string | undefined;
+		if (this.#usesCustomCallRenderer()) {
+			const rows = super.render(width);
+			if (rows !== this.#customHeaderSource) {
+				this.#customHeaderSource = rows;
+				this.#customHeaderRow = rows.find(row => Bun.stripANSI(row).trim().length > 0);
+			}
+			customHeader = this.#customHeaderRow;
+		}
 		const elapsedText = elapsed === undefined ? "" : theme.fg("dim", ` ${elapsed}s`);
 		const output = this.#summarizeOutput();
 		// A renderer-recognized error reads from its start; failed output and a

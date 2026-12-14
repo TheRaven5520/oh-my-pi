@@ -443,6 +443,21 @@ describe("TranscriptContainer", () => {
 		expect(transcript.peekFinalizedBatch(80, 0)).toBeUndefined();
 	});
 
+	it("freezes when the block render drifts inside a stable prefix verified on earlier frames", () => {
+		const transcript = new TranscriptContainer();
+		const block = new AppendBlock(["one", "two", "tail"], ["one"]);
+		transcript.addChild(block);
+		expect(transcript.renderViewport(80, 5, frame)).toEqual(["one", "two", "tail"]);
+		expect(transcript.renderViewport(80, 5, frame)).toEqual(["one", "two", "tail"]);
+
+		// The render rewrites the published row while the stable rows stay put:
+		// those bytes may already be history, so mid-stream emission stops and
+		// the block retires whole instead of appending the newer stable row.
+		block.revise(["ONE", "two", "tail"]);
+		block.publish(["one", "two"]);
+		expect(transcript.peekFinalizedBatch(80, 0)?.rows).toEqual(["ONE", "two", "tail", ""]);
+	});
+
 	it("emits only the stable current head under row pressure", () => {
 		const transcript = new TranscriptContainer();
 		const head = new Block(["mutable head"], false);
