@@ -3,7 +3,7 @@ import { Container } from "../tui";
 import { Markdown } from "../components/markdown";
 import { Text } from "../components/text";
 import type { CollabPromptDetails } from "./messages";
-import type { CustomMessage } from "./messages";
+import { type CustomMessage, isUserTurnInitiator } from "./messages";
 import { getMarkdownTheme, theme } from "../theme";
 import { card, md, span } from "../native/describe";
 import type { NativeNode } from "../native/node";
@@ -14,9 +14,12 @@ import type { NativeNode } from "../native/node";
  */
 export class CollabPromptMessageComponent extends Container {
 	readonly #native: NativeNode;
+	/** Whether this card is a user-attributed prompt that starts a new reply. */
+	readonly startsUserTurn: boolean;
 
 	constructor(message: CustomMessage<CollabPromptDetails>) {
 		super();
+		this.startsUserTurn = isUserTurnInitiator(message);
 		const from = message.details?.from?.trim() || "guest";
 		const authorText = new Text(theme.fg("accent", `\x1b[1m«${from}»\x1b[22m ›`), 1, 0);
 		authorText.setIgnoreTight(true);

@@ -57,10 +57,11 @@ only the current logical head can emit enough stable rows to relieve overflow wi
 retirement writes only its un-emitted suffix.
 
 When assistant text resumes after reasoning or tool activity in the same turn,
-the terminal paints `↳` in the gutter and tints just the first resumed row.
-Hidden activity still counts. The first answer after a prompt, wrapped rows,
-and uninterrupted paragraphs stay plain. Live and retired rows use the same
-marker; it never becomes part of the saved Markdown.
+the terminal draws a dim `↳` in the gutter of the first resumed row, with no
+background. Hidden activity still counts. The first answer after a prompt
+(typed, `/skill:` or collab), wrapped rows, and uninterrupted paragraphs stay
+plain. Live and retired rows use the same marker; it never becomes part of the
+saved Markdown.
 
 ## 2. Rendering a frame
 

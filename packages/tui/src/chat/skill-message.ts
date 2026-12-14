@@ -9,6 +9,7 @@ import { Spacer } from "../components/spacer";
 import { Text } from "../components/text";
 import { getMarkdownTheme, theme } from "../theme";
 import type { CustomMessage, SkillPromptDetails } from "./messages";
+import { isUserTurnInitiator } from "./messages";
 import { fileHyperlink } from "../render";
 import { collapseSkillTokens, skillChipLabel, skillChipStyle, skillToken } from "../prompt/composer-attachments";
 import { type UserBubbleOptions, UserMessageComponent, userBubbleColor } from "./user-message";
@@ -45,6 +46,8 @@ export class SkillMessageComponent extends Container {
 	#disclosure: Disclosure | undefined;
 
 	readonly #message: CustomMessage<SkillPromptDetails>;
+	/** Whether this card is a user-attributed prompt that starts a new reply. */
+	readonly startsUserTurn: boolean;
 	readonly #imageLinks?: readonly (string | undefined)[];
 	#expanded = false;
 	readonly #native = new Memo();
@@ -52,6 +55,7 @@ export class SkillMessageComponent extends Container {
 	constructor(message: CustomMessage<SkillPromptDetails>, imageLinks?: readonly (string | undefined)[]) {
 		super();
 		this.#message = message;
+		this.startsUserTurn = isUserTurnInitiator(message);
 		this.#imageLinks = imageLinks;
 
 		this.#rebuild();

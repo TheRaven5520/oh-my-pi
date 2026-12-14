@@ -4,6 +4,7 @@ import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config
 import { AssistantMessageComponent } from "@oh-my-pi/pi-tui/chat/assistant-message";
 import { UserMessageComponent } from "@oh-my-pi/pi-tui/chat/user-message";
 import { ToolActivityContainer } from "@oh-my-pi/pi-tui/chrome/tool-activity";
+import { SkillMessageComponent } from "@oh-my-pi/pi-tui/chat/skill-message";
 import { getColorBlindMode, initTheme, setColorBlindMode } from "@oh-my-pi/pi-tui/theme";
 import { type Component, Container, Markdown } from "@oh-my-pi/pi-tui";
 
@@ -89,6 +90,17 @@ describe("AssistantMessageComponent streaming fast path", () => {
 		reply.bindTranscript([intro, tool, silent]);
 		expect(Bun.stripANSI(reply.render(W)[0]!).trimEnd()).toBe("↳ Done.");
 		reply.bindTranscript([intro, tool, new UserMessageComponent("Another check"), tool]);
+		expect(Bun.stripANSI(reply.render(W)[0]!).trimEnd()).toBe("  Done.");
+		const skill = new SkillMessageComponent({
+			role: "custom",
+			customType: "skill-prompt",
+			content: "Use the check workflow.",
+			display: true,
+			attribution: "user",
+			details: { name: "check", path: "/tmp/check/SKILL.md", lineCount: 1 },
+			timestamp: 0,
+		});
+		reply.bindTranscript([intro, tool, skill, tool]);
 		expect(Bun.stripANSI(reply.render(W)[0]!).trimEnd()).toBe("  Done.");
 	});
 

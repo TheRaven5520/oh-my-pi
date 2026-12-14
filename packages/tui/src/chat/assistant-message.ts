@@ -60,9 +60,13 @@ function markResumption(rows: readonly string[]): readonly string[] {
 	const first = rows.findIndex(row => row.startsWith("  ") && !TERMINAL.isImageLine(row) && Bun.stripANSI(row).trim());
 	if (first < 0) return rows;
 	const result = rows.slice();
-	const arrow = theme.bold(theme.fgOnBg("accent", "selectedBg", "↳"));
-	result[first] = theme.bgFill("selectedBg", `${arrow} ${rows[first]!.slice(2)}`);
+	result[first] = `${theme.fg("dim", "↳")} ${rows[first]!.slice(2)}`;
 	return result;
+}
+
+/** A user-attributed `/skill:` or collab prompt starts a fresh reply even without a reaction badge. */
+function startsUserTurn(block: Component): boolean {
+	return (block as Partial<{ startsUserTurn: boolean }>).startsUserTurn === true;
 }
 
 class ResumedProse extends Container {
@@ -463,6 +467,7 @@ export class AssistantMessageComponent extends Container {
 				this.#reactionTarget = block;
 				break;
 			}
+			if (startsUserTurn(block)) break;
 			if (block instanceof AssistantMessageComponent) {
 				incoming = afterTool && block.#outgoing === "speaking" ? "interrupted" : block.#outgoing;
 				break;
