@@ -8,7 +8,6 @@
 import { type ApiKey, withAuth } from "@oh-my-pi/pi-ai/auth-retry";
 import { getAppleFoundationModelsAvailability } from "@oh-my-pi/pi-ai/providers/apple-foundation-models";
 import type { Api, FetchImpl, Model, RemoteCompactionConfig } from "@oh-my-pi/pi-ai/types";
-import { type Effort, THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
 import { buildDiscoveredModel, buildModel } from "@oh-my-pi/pi-catalog/build";
 import {
 	getBundledModelReferenceIndex,
@@ -27,6 +26,7 @@ import {
 import type { KindApiKind, ModelSpec, OpenAICompat } from "@oh-my-pi/pi-catalog/types";
 import { isRecord } from "@oh-my-pi/pi-utils";
 import type { ProviderAuthMode, ProviderDiscovery } from "./models-config-schema";
+import { advertisedEfforts, microcreditCost } from "./sprilicred-listing";
 
 // Default cap on `max_tokens` for auto-discovered models that do not advertise
 // their own output limit (OpenAI-models-list, Ollama, llama.cpp, new-api/
@@ -251,42 +251,6 @@ function toPositiveNumberOrUndefined(value: unknown): number | undefined {
 		}
 	}
 	return undefined;
-}
-
-type DiscoveryCost = { input: number; output: number; cacheRead: number; cacheWrite: number };
-
-/**
- * Per-million-token prices from a gateway row that prices in its own unit,
- * as SpriliCred does: `pricing.unit: "microcredits_per_token"` with
- * `usd_per_microcredit`. Input and output must both be known non-negative
- * numbers (0 is free); a missing, null or negative leg makes the price
- * `"unknown"`. An absent cache class costs nothing, matching the installer.
- * Rows without such a block return undefined (gateway pricing unknown to us).
- */
-function advertisedMicrocreditCost(pricing: unknown): DiscoveryCost | "unknown" | undefined {
-	if (!isRecord(pricing) || pricing.unit !== "microcredits_per_token") return undefined;
-	const usdPerMicrocredit = toPositiveNumberOrUndefined(pricing.usd_per_microcredit);
-	if (usdPerMicrocredit === undefined) return "unknown";
-	const perMillion = (value: unknown): number | undefined =>
-		typeof value === "number" && Number.isFinite(value) && value >= 0
-			? Number((value * usdPerMicrocredit * 1_000_000).toPrecision(12))
-			: undefined;
-	const input = perMillion(pricing.input);
-	const output = perMillion(pricing.output);
-	if (input === undefined || output === undefined) return "unknown";
-	return {
-		input,
-		output,
-		cacheRead: perMillion(pricing.cache_read) ?? 0,
-		cacheWrite: perMillion(pricing.cache_write) ?? 0,
-	};
-}
-
-/** Recognised `reasoning_efforts` in canonical order; unknown entries (e.g. `none`) are dropped, undefined when none remain. */
-export function advertisedEfforts(value: unknown): Effort[] | undefined {
-	if (!Array.isArray(value)) return undefined;
-	const efforts = THINKING_EFFORTS.filter(effort => value.includes(effort));
-	return efforts.length > 0 ? efforts : undefined;
 }
 
 function isLlamaCppUnlimitedSentinel(value: unknown): boolean {
@@ -1061,7 +1025,7 @@ export async function discoverOpenAIModelsList(
 		const advertisedReasoning = typeof item.supports_reasoning === "boolean" ? item.supports_reasoning : undefined;
 		const advertisedMaxTokens = toPositiveNumberOrUndefined(item.max_output_tokens);
 		const efforts = advertisedReasoning === true ? advertisedEfforts(item.reasoning_efforts) : undefined;
-		const advertisedCost = advertisedMicrocreditCost(item.pricing);
+		const advertisedCost = microcreditCost(item.pricing);
 		const displayName = typeof item.display_name === "string" ? item.display_name.trim() : "";
 		discovered.push(
 			buildModel({

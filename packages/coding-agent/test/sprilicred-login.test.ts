@@ -85,6 +85,7 @@ describe("SpriliCred login", () => {
 								input_modalities: ["text", "image"],
 								pricing: {
 									unit: "microcredits_per_token",
+									usd_per_microcredit: "0.000000001",
 									input: price,
 									output: 5000,
 									cache_read: 100,
@@ -100,6 +101,7 @@ describe("SpriliCred login", () => {
 								input_modalities: ["text"],
 								pricing: {
 									unit: "microcredits_per_token",
+									usd_per_microcredit: "0.000000001",
 									input: price,
 									output: 10000,
 									cache_read: 200,
@@ -117,6 +119,7 @@ describe("SpriliCred login", () => {
 								input_modalities: ["text", "image"],
 								pricing: {
 									unit: "microcredits_per_token",
+									usd_per_microcredit: "0.000000001",
 									input: price,
 									output: 50000,
 									cache_read: 1000,
@@ -938,6 +941,9 @@ describe("SpriliCred login", () => {
 	// Flash is withheld (2026-10-16). SpriliCred keeps only the listed shape in its fixtures; to
 	// refresh these, rerun its test_parity_fixtures_are_what_the_installer_writes with
 	// SPRILICRED_WRITE_PARITY_FIXTURES=1 after OmpProviderLineupTests.serve lists `/deepseek/v1/models` empty.
+	// Every catalog.json price also carries `usd_per_microcredit: "0.000000001"`, as the server lists
+	// it (pricing.rs models()): omp prices rows with discovery's conversion, which needs the rate; the
+	// installer assumes it, so its output for these listings is unchanged.
 	// Every case the installer recorded, so a new one is never skipped.
 	const PARITY_DIR = path.join(import.meta.dir, "fixtures", "sprilicred-login-parity");
 	for (const parityCase of readdirSync(PARITY_DIR).sort()) {

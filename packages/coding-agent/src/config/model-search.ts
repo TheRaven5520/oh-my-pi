@@ -8,11 +8,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Api, Model, ModelSpec } from "@oh-my-pi/pi-ai";
-import { isRecord } from "@oh-my-pi/pi-utils";
 import { withFileLock } from "@oh-my-pi/pi-utils/file-lock";
 import { JSONC, YAML } from "bun";
-import { advertisedEfforts, type DiscoveryContext, discoverOpenAIModelsList } from "./model-discovery";
+import { type DiscoveryContext, discoverOpenAIModelsList } from "./model-discovery";
 import type { ProviderAuthMode, ProviderModelSearch } from "./models-config-schema";
+import { listingEntryFields, listingEntryName } from "./sprilicred-listing";
 
 /** A models.yml provider that offers in-picker search. */
 export interface ModelSearchProviderConfig {
@@ -23,44 +23,6 @@ export interface ModelSearchProviderConfig {
 	compat?: ModelSpec<Api>["compat"];
 	auth?: ProviderAuthMode;
 	modelSearch: ProviderModelSearch;
-}
-
-/** USD per million tokens from a SpriliCred integer microcredits-per-token price, as the installer writes it. */
-function microcreditsPerMillion(value: unknown): number | undefined {
-	return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value / 1000 : undefined;
-}
-
-/**
- * The agreed models.yml entry for a listing row (same keys, order and values
- * as the installer and `omp login sprilicred` write): id; name
- * "<display_name> via SpriliCred"; contextWindow; maxTokens; reasoning (only
- * when the row says); thinking {mode "effort", the row's known efforts in
- * omp's order} when it reasons and lists some; input; cost in $/MTok. No compat.
- */
-function rowEntry(id: string, row: Record<string, unknown>): Record<string, unknown> {
-	const displayName = typeof row.display_name === "string" ? row.display_name.trim() : "";
-	const entry: Record<string, unknown> = { id, name: `${displayName || id} via SpriliCred` };
-	const contextWindow = row.context_window ?? row.context_length;
-	if (typeof contextWindow === "number" && contextWindow > 0) entry.contextWindow = contextWindow;
-	if (typeof row.max_output_tokens === "number" && row.max_output_tokens > 0) entry.maxTokens = row.max_output_tokens;
-	if (typeof row.supports_reasoning === "boolean") entry.reasoning = row.supports_reasoning;
-	const efforts = row.supports_reasoning === true ? advertisedEfforts(row.reasoning_efforts) : undefined;
-	if (efforts) entry.thinking = { mode: "effort", efforts };
-	const modalities = row.input_modalities;
-	if (Array.isArray(modalities) && modalities.includes("text")) {
-		entry.input = modalities.includes("image") ? ["text", "image"] : ["text"];
-	}
-	const pricing = row.pricing;
-	if (isRecord(pricing) && pricing.unit === "microcredits_per_token") {
-		const cost = {
-			input: microcreditsPerMillion(pricing.input),
-			output: microcreditsPerMillion(pricing.output),
-			cacheRead: microcreditsPerMillion(pricing.cache_read ?? 0),
-			cacheWrite: microcreditsPerMillion(pricing.cache_write ?? pricing.cache_write_5m ?? 0),
-		};
-		if (Object.values(cost).every(value => value !== undefined)) entry.cost = cost;
-	}
-	return entry;
 }
 
 /** A search hit: the parsed model (for display and selection) and the exact models.yml entry a pick writes. */
@@ -99,7 +61,8 @@ export async function searchProviderModels(
 		{
 			searchParams: { [config.modelSearch.param]: query, limit: String(config.modelSearch.limit) },
 			signal,
-			onRow: (id, row) => entries.set(id, rowEntry(id, row)),
+			onRow: (id, row) =>
+				entries.set(id, { id, name: listingEntryName(row, id), ...listingEntryFields(row, "openrouter") }),
 		},
 	);
 	const results: ModelSearchResult[] = [];
