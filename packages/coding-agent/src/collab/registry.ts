@@ -27,6 +27,7 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
 import { getBaseConfigRoot, isEnoent } from "@oh-my-pi/pi-utils";
+import { queryJsonlOnce, serveJsonlOnce } from "../utils/jsonl-once";
 
 /** Discovery metadata / IPC protocol version. Mixed omp versions fail safely. */
 export const COLLAB_REGISTRY_VERSION = 1;
@@ -278,25 +279,11 @@ function boundSnapshot(snapshot: CollabHostSnapshot): CollabHostSnapshot {
 
 /** One request per connection: authenticate, dispatch the op, respond, close. */
 function handleConnection(socket: net.Socket, token: string, source: CollabHostRegistrySource): void {
-	let buffer = "";
-	let handled = false;
 	const respond = (payload: object): void => {
-		handled = true;
 		socket.end(`${JSON.stringify(payload)}\n`);
 	};
 	const fail = (error: string): void => respond({ ok: false, v: COLLAB_REGISTRY_VERSION, error });
-	socket.setEncoding("utf8");
-	socket.on("error", () => socket.destroy());
-	socket.on("data", chunk => {
-		if (handled) return;
-		buffer += chunk;
-		if (Buffer.byteLength(buffer, "utf8") > MAX_REQUEST_BYTES) {
-			socket.destroy();
-			return;
-		}
-		const newline = buffer.indexOf("\n");
-		if (newline < 0) return;
-		const line = buffer.slice(0, newline).trim();
+	serveJsonlOnce(socket, { maxBytes: MAX_REQUEST_BYTES }, line => {
 		let request: unknown;
 		try {
 			request = JSON.parse(line);
@@ -532,57 +519,22 @@ export async function publishCollabHost(
 type QueryResult<T> = { status: "ok"; value: T } | { status: "dead" } | { status: "skip"; error?: string };
 
 /** Query one endpoint: connect, authenticate, send one request, read one bounded response line. */
-function query(meta: DiscoveryMetadata, request: object, timeoutMs: number): Promise<QueryResult<unknown>> {
-	const { promise, resolve } = Promise.withResolvers<QueryResult<unknown>>();
-	let buffer = "";
-	const socket = net.createConnection({ path: meta.endpoint });
-	const timer = setTimeout(() => finish({ status: "skip" }), timeoutMs);
-	const finish = (result: QueryResult<unknown>): void => {
-		clearTimeout(timer);
-		socket.destroy();
-		resolve(result);
-	};
-	socket.setEncoding("utf8");
-	socket.once("error", err => {
-		// Endpoints die with their host process: a refused or missing socket
-		// means the host is gone. Any other error (EMFILE, EACCES, EAGAIN, …)
-		// says nothing about liveness and must not prune a live host.
-		const code = (err as NodeJS.ErrnoException).code;
-		finish({ status: code === "ENOENT" || code === "ECONNREFUSED" ? "dead" : "skip" });
-	});
-	socket.once("connect", () => {
-		socket.write(`${JSON.stringify({ v: COLLAB_REGISTRY_VERSION, token: meta.token, ...request })}\n`);
-	});
-	socket.on("data", chunk => {
-		buffer += chunk;
-		if (Buffer.byteLength(buffer, "utf8") > MAX_RESPONSE_BYTES) {
-			finish({ status: "skip" });
-			return;
-		}
-		const newline = buffer.indexOf("\n");
-		if (newline < 0) return;
-		let response: unknown;
-		try {
-			response = JSON.parse(buffer.slice(0, newline));
-		} catch {
-			finish({ status: "skip" });
-			return;
-		}
-		if (typeof response !== "object" || response === null) {
-			finish({ status: "skip" });
-			return;
-		}
-		const { ok, error } = response as Record<string, unknown>;
-		if (ok !== true) {
-			// Authentication failure or structured error: an unrelated endpoint
-			// cannot satisfy stale metadata without the matching token.
-			finish({ status: "skip", error: typeof error === "string" ? error : undefined });
-			return;
-		}
-		finish({ status: "ok", value: response });
-	});
-	socket.once("close", () => finish({ status: "skip" }));
-	return promise;
+async function query(meta: DiscoveryMetadata, request: object, timeoutMs: number): Promise<QueryResult<unknown>> {
+	const result = await queryJsonlOnce(
+		meta.endpoint,
+		`${JSON.stringify({ v: COLLAB_REGISTRY_VERSION, token: meta.token, ...request })}\n`,
+		{ timeoutMs, maxBytes: MAX_RESPONSE_BYTES },
+	);
+	// Endpoints die with their host process: a refused or missing socket
+	// means the host is gone. Any other error (EMFILE, EACCES, EAGAIN, …)
+	// says nothing about liveness and must not prune a live host.
+	if (result.status === "dead") return result;
+	if (result.status !== "ok") return { status: "skip" };
+	const { ok, error } = result.response;
+	// Authentication failure or structured error: an unrelated endpoint
+	// cannot satisfy stale metadata without the matching token.
+	if (ok !== true) return { status: "skip", error: typeof error === "string" ? error : undefined };
+	return { status: "ok", value: result.response };
 }
 
 async function querySnapshot(meta: DiscoveryMetadata, timeoutMs: number): Promise<QueryResult<CollabHostSnapshot>> {

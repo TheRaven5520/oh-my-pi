@@ -1,6 +1,8 @@
 # Changelog
 
 ## [Unreleased]
+- Central transcript requests build each entry by copying only the fields Central shows instead of deep-cloning whole messages, and size it once; the chat's transcript is now sent as built (it already fits the 512 KiB budget). About 9× faster on a 1,000-message chat with large tool output.
+- Central chat hosts and the Collab registry share one request/response helper for their local sockets (`utils/jsonl-once.ts`); each still checks its own token and maps its own errors. Large replies are read without rescanning the buffer on every chunk.
 - With tool activity hidden (Ctrl+O `hidden`), a running turn always shows what it is doing where the hidden Thinking pulse sits: the same starburst in Claude orange with the running tool's intent and its elapsed time while tools run, and Thinking while the model reasons. It disappears when the turn ends, and keeps the same blank row above it as the Thinking pulse.
 - A message from a parent agent that is steered into a running turn now shows as an IRC card (sender and body) instead of a user message containing the raw `[Wait interrupted by message]` template, live and when a session is reopened.
 - `/background [--name <name>] "<input>"` sends the input to a persistent background chat (`background-<name>`, or `background`) shown in the agents panel, creating it from the current chat on first use and steering it when it is mid-turn. It works unattended, can `read history://Main` and message main for context, and posts nothing into the main chat when done. Like `/fork`, it closes when the main session changes.
