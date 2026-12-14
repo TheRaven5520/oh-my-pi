@@ -587,6 +587,9 @@ export class AssistantMessageComponent extends Container {
 			}
 		}
 		this.#nativeViewVersion++;
+		// Rebuild this message now: display gestures re-present history without
+		// a tree-wide invalidate.
+		this.invalidate();
 	}
 
 	/**
@@ -605,6 +608,7 @@ export class AssistantMessageComponent extends Container {
 		if (this.#proseOnlyThinking === proseOnly) return;
 		this.#proseOnlyThinking = proseOnly;
 		this.#rebuildOnInvalidate = true;
+		this.invalidate();
 	}
 
 	override dispose(): void {
