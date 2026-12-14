@@ -217,6 +217,12 @@ const writerRegistry = new FinalizationRegistry<number>(fd => {
 
 class FileSessionStorageWriter implements SessionStorageWriter {
 	#fd: number;
+	/**
+	 * Device and inode of `#fd`. They never change for one descriptor, so the
+	 * per-append identity checks stat only the session path.
+	 */
+	#fdDev: bigint;
+	#fdIno: bigint;
 	#fpath: string;
 	#publishLock: ((append: () => void, landed: () => boolean) => void) | undefined;
 	#closed = false;
@@ -247,6 +253,9 @@ class FileSessionStorageWriter implements SessionStorageWriter {
 		);
 		// Register for cleanup if abandoned without close()
 		writerRegistry.register(this, this.#fd, this);
+		const held = fs.fstatSync(this.#fd, { bigint: true });
+		this.#fdDev = held.dev;
+		this.#fdIno = held.ino;
 	}
 
 	/**
@@ -255,19 +264,19 @@ class FileSessionStorageWriter implements SessionStorageWriter {
 	 * be silently lost. Under the publish lock no cooperating replacement can
 	 * interleave, so re-open the live path when its identity changed.
 	 *
-	 * Returns the size of the descriptor the next write appends to: the one
-	 * `fstat` serves both the identity check and the append rollback point.
+	 * Returns the size of the file the next write appends to, the append
+	 * rollback point. While the path still names the held inode, the one path
+	 * stat serves both the identity check and the size.
 	 */
 	#reopenIfReplaced(): number {
-		const current = fs.fstatSync(this.#fd);
-		let live: fs.Stats;
+		let live: fs.BigIntStats;
 		try {
-			live = fs.statSync(this.#fpath);
+			live = fs.statSync(this.#fpath, { bigint: true });
 		} catch (err) {
-			if (isEnoent(err)) return current.size;
+			if (isEnoent(err)) return fs.fstatSync(this.#fd).size;
 			throw err;
 		}
-		if (live.ino === current.ino) return current.size;
+		if (live.ino === this.#fdIno && live.dev === this.#fdDev) return Number(live.size);
 		const nextFd = openCloexecSync(this.#fpath, SESSION_WRITE_FLAGS | fs.constants.O_APPEND);
 		writerRegistry.unregister(this);
 		try {
@@ -277,7 +286,10 @@ class FileSessionStorageWriter implements SessionStorageWriter {
 		}
 		this.#fd = nextFd;
 		writerRegistry.register(this, nextFd, this);
-		return fs.fstatSync(nextFd).size;
+		const next = fs.fstatSync(nextFd, { bigint: true });
+		this.#fdDev = next.dev;
+		this.#fdIno = next.ino;
+		return Number(next.size);
 	}
 
 	/**
@@ -286,7 +298,6 @@ class FileSessionStorageWriter implements SessionStorageWriter {
 	 * and `#reopenIfReplaced` would append to the same descriptor again.
 	 */
 	#holdsLivePath(): boolean {
-		const held = fs.fstatSync(this.#fd, { bigint: true });
 		let live: fs.BigIntStats;
 		try {
 			live = fs.statSync(this.#fpath, { bigint: true });
@@ -294,7 +305,7 @@ class FileSessionStorageWriter implements SessionStorageWriter {
 			if (isEnoent(err)) return true;
 			throw err;
 		}
-		return live.ino === held.ino && live.dev === held.dev;
+		return live.ino === this.#fdIno && live.dev === this.#fdDev;
 	}
 
 	#recordError(err: unknown): Error {
@@ -632,8 +643,7 @@ export class FileSessionStorage implements SessionStorage {
 	 */
 	#withAppendLock(fpath: string, append: () => void, landed: () => boolean): void {
 		const lockPath = this.#publishLockPath(fpath);
-		this.ensureDirSync(path.dirname(lockPath));
-		const osGate = this.#acquireOsPublishLock(fpath, lockPath);
+		const osGate = this.#withLockDir(lockPath, () => this.#acquireOsPublishLock(fpath, lockPath));
 		try {
 			let appended = false;
 			if (!fs.existsSync(lockPath)) {
@@ -645,7 +655,7 @@ export class FileSessionStorage implements SessionStorage {
 				// the path off our descriptor.
 				if (!fs.existsSync(lockPath) && landed()) return;
 			}
-			this.#acquirePublishLock(fpath, lockPath);
+			this.#withLockDir(lockPath, () => this.#acquirePublishLock(fpath, lockPath));
 			try {
 				if (!appended || !landed()) append();
 			} finally {
@@ -653,6 +663,23 @@ export class FileSessionStorage implements SessionStorage {
 			}
 		} finally {
 			osGate.release();
+		}
+	}
+
+	/**
+	 * Run an append's lock step, which may create a file beside the session
+	 * (the `flock` gate sidecar, the lockfile). Appends skip the per-line
+	 * directory check: the writer created the directory when it opened. A step
+	 * that fails for any reason but contention recreates the directory, in case
+	 * it vanished since, and retries once — the case checking first covered.
+	 */
+	#withLockDir<T>(lockPath: string, step: () => T): T {
+		try {
+			return step();
+		} catch (err) {
+			if (err instanceof SessionLockError) throw err;
+			this.ensureDirSync(path.dirname(lockPath));
+			return step();
 		}
 	}
 

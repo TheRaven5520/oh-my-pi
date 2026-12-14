@@ -849,6 +849,14 @@ export class SessionManager {
 	/** Byte length this manager last loaded or durably wrote; `null` means the path was absent. */
 	#expectedDiskSize: number | null = null;
 	/**
+	 * Display-only metadata stamps deferred by {@link deferEntryMetadataRewrite}.
+	 * A count rather than a flag, so a body serialized before a later stamp
+	 * cannot retire it.
+	 */
+	#metadataStamps = 0;
+	/** {@link #metadataStamps} as of the newest full body published; lower while a stamp awaits its rewrite. */
+	#publishedMetadataStamps = 0;
+	/**
 	 * Generation of the latest deferred publish queued on a `defersSyncPublish`
 	 * backend. A deferred-rewrite confirmation older than the latest queued
 	 * publish is stale (the backend no longer holds its body) and must record
@@ -1389,6 +1397,7 @@ export class SessionManager {
 				? this.#moveOffSessionFile("open-elsewhere")
 				: sessionFile;
 		const body = this.#fileBody();
+		const stamps = this.#metadataStamps;
 		try {
 			await this.#storage.writeTextAtomic(target, body, { expectedSize: this.#expectedDiskSize, commitGuard });
 		} catch (error) {
@@ -1412,7 +1421,7 @@ export class SessionManager {
 				throw this.#latchIndeterminate(operationError, recoveryErrors);
 			}
 		}
-		this.#recordFullRewrite(body);
+		this.#recordFullRewrite(body, stamps);
 	}
 
 	#appendWriter(): SessionStorageWriter {
@@ -1434,8 +1443,13 @@ export class SessionManager {
 		this.#expectedDiskSize = (this.#expectedDiskSize ?? 0) + Buffer.byteLength(line, "utf8");
 	}
 
-	#recordFullRewrite(body: string): void {
+	#recordFullRewrite(body: string, stamps: number): void {
 		this.#expectedDiskSize = Buffer.byteLength(body, "utf8");
+		if (stamps > this.#publishedMetadataStamps) this.#publishedMetadataStamps = stamps;
+	}
+
+	#hasDeferredMetadata(): boolean {
+		return this.#metadataStamps !== this.#publishedMetadataStamps;
 	}
 
 	/**
@@ -1540,6 +1554,8 @@ export class SessionManager {
 		try {
 			if (this.#sessionOwnedElsewhere()) targetPath = this.#moveOffSessionFile("open-elsewhere");
 			let body = this.#fileBody();
+			// Synchronous through the publish: the retry re-serialization below sees the same stamps.
+			const stamps = this.#metadataStamps;
 			this.#diskEpoch++;
 			this.#diskTail = Promise.resolve();
 			this.#closeWriterEventually();
@@ -1570,7 +1586,7 @@ export class SessionManager {
 					// A newer deferred publish owns the durability record now;
 					// this body is no longer on the backend, so record nothing.
 					if (generation !== this.#deferredPublishGen) return;
-					this.#recordFullRewrite(body);
+					this.#recordFullRewrite(body, stamps);
 					if (this.#fileBody() !== body) {
 						// Entries raced the unconfirmed publish: the confirmed
 						// body predates them. Stay non-current and re-issue the
@@ -1592,7 +1608,7 @@ export class SessionManager {
 				});
 				return;
 			}
-			this.#recordFullRewrite(body);
+			this.#recordFullRewrite(body, stamps);
 			// Only mark the manager current when writing the active session path.
 			// Mid-move writes update the live relocation path; `#sessionFile` is
 			// still the pre-repoint source until moveTo repoints it.
@@ -1663,6 +1679,7 @@ export class SessionManager {
 				if (!sessionFile) return false;
 				if (this.#diskEpoch !== epoch) return false;
 				const body = this.#fileBody();
+				const stamps = this.#metadataStamps;
 				try {
 					await this.#storage.writeTextAtomic(sessionFile, body, {
 						expectedSize: this.#expectedDiskSize,
@@ -1676,14 +1693,14 @@ export class SessionManager {
 						continue;
 					}
 					try {
-						if ((await this.#storage.readText(sessionFile)) === body) this.#recordFullRewrite(body);
+						if ((await this.#storage.readText(sessionFile)) === body) this.#recordFullRewrite(body, stamps);
 					} catch {
 						// Preserve the publish error when durable state cannot be read back.
 					}
 					throw error;
 				}
 				if (this.#diskEpoch !== epoch) return false;
-				this.#recordFullRewrite(body);
+				this.#recordFullRewrite(body, stamps);
 			} while (this.#atomicRewriteDirty);
 			return true;
 		} finally {
@@ -1912,6 +1929,7 @@ export class SessionManager {
 
 		this.#entries = [];
 		this.#index.clear();
+		this.#publishedMetadataStamps = this.#metadataStamps;
 		this.#fileIsCurrent = false;
 		this.#rewriteRequired = false;
 		this.#forceFileCreation = false;
@@ -1948,6 +1966,10 @@ export class SessionManager {
 		const repairedUsage = normalizeLoadedUsage(this.#entries);
 		if (repairedUsage > 0) logger.warn("Loaded assistant messages with incomplete usage", { count: repairedUsage });
 		this.#index.rebuild(this.#entries);
+		// Nothing deferred carries over: loaded entries match their file, and a
+		// restored snapshot is taken after a flush, republished in full
+		// (rollbackMove), or a clone whose original keeps the pending stamps.
+		this.#publishedMetadataStamps = this.#metadataStamps;
 	}
 
 	#freshEntryFields(): { id: string; parentId: string | null; timestamp: string } {
@@ -2685,9 +2707,38 @@ export class SessionManager {
 		});
 	}
 
-	/** Flush pending writes. Call before switching sessions or on shutdown. */
+	/**
+	 * Defer the rewrite after stamping display-only metadata in place on entries
+	 * already on disk (a retry-recovery badge on an empty error turn, a
+	 * compaction dead-end warning). The stamps reach disk together with the next
+	 * full write: {@link persistDeferredEntryMetadata} at the agent's idle point,
+	 * {@link flush}, {@link flushSync}, or any rewrite. Until then a process killed
+	 * without running its exit hooks loses only the badge. A stamp that changes
+	 * what the model sees must call {@link rewriteEntries} instead.
+	 */
+	deferEntryMetadataRewrite(): void {
+		this.#metadataStamps++;
+	}
+
+	/**
+	 * Publish the stamps {@link deferEntryMetadataRewrite} deferred in one atomic
+	 * rewrite; a no-op when none is pending. Never throws: a failed rewrite
+	 * latches and reaches {@link onPersistenceError} observers like any other
+	 * write, and the stamps stay pending.
+	 */
+	async persistDeferredEntryMetadata(): Promise<void> {
+		if (!this.#persist || !this.#sessionFile || !this.#hasDeferredMetadata()) return;
+		try {
+			await this.#rewriteAtomically();
+		} catch {
+			// Latched and reported by #noteDiskFailure.
+		}
+	}
+
+	/** Flush pending writes, including deferred metadata stamps. Call before switching sessions or on shutdown. */
 	async flush(): Promise<void> {
 		if (!this.#persist || !this.#sessionFile) return;
+		if (this.#hasDeferredMetadata()) await this.#rewriteAtomically();
 		await this.#scheduleDiskWork(async () => {
 			if (this.#writer?.isOpen()) await this.#writer.flush();
 		});
@@ -2702,15 +2753,17 @@ export class SessionManager {
 	}
 
 	/**
-	 * Synchronously makes the current append-only session durable. Avoid rewriting
-	 * an already-current file: large restored sessions can contain GiB of compacted
+	 * Synchronously makes the current session durable. Avoid rewriting an
+	 * already-current file: large restored sessions can contain GiB of compacted
 	 * history, and Ctrl+C must not rebuild the whole JSONL string just to flush.
+	 * Deferred metadata stamps are the exception: exit hooks land here, so this
+	 * is their last chance to reach disk.
 	 */
 	flushSync(): void {
 		if (!this.#persist || !this.#sessionFile) return;
 		if (this.#atomicEntryBatch) throw new Error("Cannot synchronously flush during an atomic session batch.");
 		if (this.#diskFailure) throw this.#diskFailure;
-		if (this.#fileIsCurrent && !this.#rewriteRequired) {
+		if (this.#fileIsCurrent && !this.#rewriteRequired && !this.#hasDeferredMetadata()) {
 			this.#writer?.flushSync?.();
 			const writerError = this.#writer?.getError();
 			if (writerError) throw writerError;

@@ -4811,6 +4811,9 @@ export class AgentSession implements SettingsScope {
 		options?: AgentEndSettleOptions,
 	): Promise<void> {
 		this.#settledAgentEnd = event;
+		// Idle point for display-only stamps (retry badges, compaction warnings)
+		// deferred during the run: one rewrite here instead of one per stamp.
+		await this.sessionManager.persistDeferredEntryMetadata();
 		this.#emitRunState("idle");
 		// Tagged isTerminal so subscribers can tell final settles from scheduled
 		// continuations, and `yielded` so they can tell the agent's own follow-up
