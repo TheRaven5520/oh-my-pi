@@ -29,6 +29,8 @@
 - The raw SSE debug view names frames that arrived without an `event:` line from their JSON `type`/`object` when it renders them, instead of the provider doing it for every streamed frame.
 
 ### Fixed
+- Wheel scrolling keeps the caret hidden until scrolling stops or you type, so the cursor trail no longer flashes across the transcript.
+- Clicking a live tool card no longer paints a clipped intermediate frame before expanding. On a full text screen, expansion and collapse move existing rows without repainting the unchanged rows below the card.
 - Expanding or collapsing a tool card (click, native scrollback click, or after wheel browsing), Ctrl+O and the thinking toggle no longer clear scrollback and rewrite the whole transcript: only the screen is rewritten unless a changed row already sits in scrollback. A collapse refills the top of the screen from the transcript instead of leaving a gap; until new output pushes them away, those rows also appear just above the screen when scrolling the terminal's own scrollback.
 - The terminal's cell-size reply on every start or resume no longer re-renders every component when the size is unchanged, and clickable tool rows reuse last frame's link decoration and owner lookup instead of rebuilding them for every row every frame.
 - Typing `8)` or `8-)` (as in a numbered list) no longer turns into 😎; `B)` and `B-)` still do.

@@ -144,6 +144,39 @@ it("moves only the transcript by the wheel distance while the empty composer sta
 	}
 });
 
+it("keeps the caret hidden through wheel redraws and restores it at rest or on typing", async () => {
+	const { composer, terminal, scheduler, wheel, view } = await setup("draft");
+	try {
+		composer.ui.setShowHardwareCursor(true);
+		await scheduler.settle(terminal);
+		const caret = () => composer.ui.getDebugPaint()?.cursor;
+		const initial = caret()!;
+		expect(initial.visible).toBe(true);
+		await wheel("up");
+		expect(caret()?.visible).toBe(false);
+		await scheduler.advance(terminal, 60);
+		await wheel("up");
+		await scheduler.advance(terminal, 60);
+		expect(caret()?.visible).toBe(false);
+		const scrolled = view();
+		await scheduler.advance(terminal, 300);
+		expect(caret()).toEqual(initial);
+		expect(view()).toEqual(scrolled);
+		await wheel("down");
+		expect(caret()?.visible).toBe(false);
+		terminal.sendInput("!");
+		await scheduler.settle(terminal);
+		expect(caret()).toEqual({ ...initial, x: initial.x + 1 });
+		expect(composer.isViewportBrowsing()).toBe(true);
+		composer.ui.setShowHardwareCursor(false);
+		await wheel("up");
+		await scheduler.advance(terminal, 300);
+		expect(caret()?.visible).not.toBe(true);
+	} finally {
+		composer.stop();
+	}
+});
+
 it("returns from a wheel scroll without replaying history or losing rows received while browsing", async () => {
 	const h = await setup();
 	const live = await setup();

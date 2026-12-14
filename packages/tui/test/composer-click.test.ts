@@ -212,6 +212,41 @@ describe("composer tool clicks on clipped and retired rows", () => {
 		return { terminal, scheduler, composer, transcript, toolAt, rowsMatching };
 	}
 
+	it("expands a live card under pressure without painting a clipped intermediate frame", async () => {
+		const h = await mount(new ToolBlock("compact", 7, true), 100);
+		try {
+			const initial = h.terminal.getViewport();
+			const frames: string[][] = [];
+			let output = "";
+			const write = h.terminal.write.bind(h.terminal);
+			h.terminal.write = data => {
+				output += data;
+				write(data);
+				frames.push(h.terminal.getViewport());
+			};
+			const header = h.rowsMatching("compact header")[0]!;
+			expect(h.toolAt(header)).toBe("compact");
+			h.composer.toggleViewportTool("compact");
+			await h.scheduler.settle(h.terminal);
+			const expanded = h.terminal.getViewport();
+			expect(h.rowsMatching("compact line")).toHaveLength(7);
+			expect(expanded.slice(0, header - 6)).toEqual(initial.slice(6, header));
+			for (const frame of frames) expect([initial, expanded]).toContainEqual(frame);
+			expect(h.toolAt(header - 6)).toBe("compact");
+			h.composer.toggleViewportTool("compact");
+			await h.scheduler.settle(h.terminal);
+			expect(h.terminal.getViewport()).toEqual(initial);
+			// Reopening now displaces refill rows, not a new retirement batch.
+			expect(h.toolAt(header)).toBe("compact");
+			h.composer.toggleViewportTool("compact");
+			await h.scheduler.settle(h.terminal);
+			expect(h.terminal.getViewport()).toEqual(expanded);
+			expect(output).not.toContain("EDITOR");
+		} finally {
+			h.composer.stop();
+		}
+	});
+
 	it("toggles a running block whose header is clipped above the viewport", async () => {
 		const tool = new ToolBlock("live", 60, false);
 		const h = await mount(tool);

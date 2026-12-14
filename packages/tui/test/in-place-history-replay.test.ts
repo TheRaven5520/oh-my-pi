@@ -97,6 +97,8 @@ describe("TUI.refreshHistory", () => {
 		tui.refreshHistory();
 
 		expect(terminal.writes.join("")).not.toContain(CLEAR_SCROLLBACK);
+		expect(terminal.writes.join("")).not.toContain("editor");
+		expect(terminal.writes.join("")).not.toContain("row 28");
 		expect(plain(terminal)).toEqual([...provider.ledger, "live", "editor"]);
 		tui.stop();
 	});
@@ -109,6 +111,8 @@ describe("TUI.refreshHistory", () => {
 
 		const written = terminal.writes.join("");
 		expect(written).not.toContain(CLEAR_SCROLLBACK);
+		expect(written).not.toContain("editor");
+		expect(written).not.toContain("row 24");
 		// The input stays docked at the bottom with ledger rows above it, no gap.
 		expect(terminal.getViewport().map(row => row.trimEnd())).toEqual([
 			...provider.ledger.slice(-8),

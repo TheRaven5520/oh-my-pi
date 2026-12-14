@@ -67,7 +67,9 @@ For every frame the TUI:
 4. Normalizes and width-fits viewport rows, composites overlays, and emits only
    the changed viewport rows.
 5. Parks the hardware cursor at the real content position inside the
-   synchronized-output frame.
+   synchronized-output frame. During wheel browsing the caret stays hidden
+   across frames. It returns after 150 ms without scrolling or on keyboard
+   input, without changing the terminal's cursor trail setting.
 
 History and viewport have deliberately different update rules. History is an
 ordered append stream; viewport rows are replaceable and diffed against the
@@ -116,9 +118,15 @@ Presentation changes to committed blocks (expanding or collapsing a tool card,
 Ctrl+O, the thinking toggle, leaving wheel browsing after a toggle) use
 `refreshHistory()` instead. The TUI keeps a content hash of every accepted
 history row; when the replayed ledger leaves every row already in native
-scrollback unchanged, it rewrites only the physical screen, scrolling any
-growth into scrollback in order. A shorter result refills the top of the
-screen from the ledger rather than leaving a gap; those refilled rows repeat
+scrollback unchanged, it updates the physical screen, scrolling any growth
+into scrollback in order. A live tool click first lets ordinary retirement
+handle growth. Only a shorter frame needs a refill from the ledger; replaying
+before retirement would briefly show the clipped card. For a full text screen
+the renderer moves matching rows above the card and preserves the unchanged
+suffix, limiting tmux's scroll region so the dock isn't redrawn.
+
+A collapse refills the top of the screen from the ledger rather than leaving
+a gap. Those refilled rows repeat
 the end of scrollback, so a later push deletes them (DL) instead of scrolling
 them into scrollback again; quitting and native-surface handoff delete them the
 same way. A change that reaches scrollback, an unknown screen-to-scrollback

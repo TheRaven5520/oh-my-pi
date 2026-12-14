@@ -910,8 +910,9 @@ export class Composer implements TerminalFrameProvider, NativeSurfaceProvider {
 					const first = root.children[0];
 					return first !== undefined && !root.canRemoveBlock(first);
 				}));
-		if (entry.retired || refillHistory) this.ui.refreshHistory();
-		else this.ui.requestRender(true);
+		if (entry.retired) this.ui.refreshHistory();
+		else if (refillHistory) this.ui.refreshHistory("if-shorter");
+		else this.ui.requestRender();
 		return true;
 	}
 

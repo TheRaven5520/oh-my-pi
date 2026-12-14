@@ -856,6 +856,7 @@ export class TUI extends Container {
 	// Set by refreshHistory(): the next replay batch may rewrite only the
 	// physical screen. Resolved per frame into `#inPlaceReplayBase`.
 	#inPlaceReplayRequested = false;
+	#refillIfShorter = false;
 	#inPlaceReplayBase: number | undefined;
 	#historyBridge: TmuxHistoryBridge | undefined;
 	#historyBridgeStarting = false;
@@ -1027,6 +1028,8 @@ export class TUI extends Container {
 	static readonly #GHOSTTY_INITIAL_IMAGE_DELAY_MS = 100;
 	#hardwareCursorRow = 0; // Actual terminal cursor row (may differ due to IME positioning)
 	#hardwareCursorState: HardwareCursorState | null = null;
+	#scrollCursorTimer: RenderTimer | undefined;
+	static readonly #SCROLL_CURSOR_SETTLE_MS = 150;
 	#sixelProbePendingGraphics = false;
 	#sixelProbeBuffer = "";
 	#sixelProbeTimeout?: NodeJS.Timeout;
@@ -1161,11 +1164,13 @@ export class TUI extends Container {
 
 	/** Install the product-owned bounded frame provider. */
 	setFrameProvider(provider: TerminalFrameProvider | undefined): void {
+		this.#cancelScrollCursorTimer();
 		if ((this.#frameProvider?.scrollViewport !== undefined) !== (provider?.scrollViewport !== undefined)) {
 			this.#historyBridge?.stop();
 			this.#historyBridge = undefined;
 		}
 		this.#frameProvider = provider;
+		this.#refillIfShorter = false;
 		this.#providerWindow = [];
 		this.#providerPreparedRows = [];
 		this.#resizeReplaySize = undefined;
@@ -1237,6 +1242,7 @@ export class TUI extends Container {
 	setShowHardwareCursor(enabled: boolean): void {
 		if (this.#showHardwareCursor === enabled) return;
 		this.#showHardwareCursor = enabled;
+		this.#cancelScrollCursorTimer();
 		this.#syncTerminalCursorMode(this.#focusedComponent);
 		if (!enabled) {
 			this.terminal.hideCursor();
@@ -2822,6 +2828,7 @@ export class TUI extends Container {
 		// (and live-session ghosts are already bounded by the inline-image budget).
 		this.#clearSixelProbeState();
 		this.#stopped = true;
+		this.#cancelScrollCursorTimer();
 		this.#outerScrollbackStreamTimer?.cancel();
 		this.#outerScrollbackStreamTimer = undefined;
 		this.#outerScrollbackFlushReady = false;
@@ -2892,10 +2899,16 @@ export class TUI extends Container {
 	 * the screen is rewritten and native scrollback is kept; a change reaching
 	 * into scrollback falls back to the destructive {@link resetDisplay} replay
 	 * in the same frame. Callers must keep transcript retirement state: a
-	 * rebuilt or replaced transcript still needs resetDisplay.
+	 * rebuilt or replaced transcript still needs resetDisplay. For a live
+	 * card, try ordinary retirement first and refill only if it left a gap.
 	 */
-	refreshHistory(): void {
+	refreshHistory(mode: "always" | "if-shorter" = "always"): void {
 		if (this.#stopped) return;
+		this.#refillIfShorter = mode === "if-shorter";
+		if (this.#refillIfShorter) {
+			this.requestRender();
+			return;
+		}
 		const provider = this.#frameProvider;
 		if (!this.#ledgerAligned || this.#clearScrollbackOnNextRender || !provider?.beginHistoryReplay) {
 			this.resetDisplay();
@@ -3065,6 +3078,11 @@ export class TUI extends Container {
 		return true;
 	}
 
+	#cancelScrollCursorTimer(): void {
+		this.#scrollCursorTimer?.cancel();
+		this.#scrollCursorTimer = undefined;
+	}
+
 	#handleInput(data: string): void {
 		data = this.#nativeToolLinks?.consume(data) ?? data;
 		if (!data) return;
@@ -3124,9 +3142,29 @@ export class TUI extends Container {
 		if (!this.hasOverlay() && this.#frameProvider?.scrollViewport && data.startsWith("\x1b[<")) {
 			const event = parseSgrMouse(data);
 			if (event && event.wheel !== null) {
-				if (this.#frameProvider.scrollViewport(event.wheel * 3)) this.requestRender();
+				if (this.#frameProvider.scrollViewport(event.wheel * 3)) {
+					// Keep the hardware caret parked but hidden across the whole gesture,
+					// not just inside each paint. Ignore wheel-down at the live tail.
+					if (
+						this.#showHardwareCursor &&
+						(this.#scrollCursorTimer || this.#frameProvider.isViewportBrowsing?.())
+					) {
+						this.#scrollCursorTimer?.cancel();
+						this.#scrollCursorTimer = this.#renderScheduler.scheduleRender(() => {
+							this.#scrollCursorTimer = undefined;
+							this.requestRender();
+						}, TUI.#SCROLL_CURSOR_SETTLE_MS);
+					}
+					this.requestRender();
+				}
 				return;
 			}
+		}
+		// Pointer motion between wheel events is not an edit. Keyboard input
+		// restores the caret in the very frame that paints the changed draft.
+		if (this.#scrollCursorTimer && !data.startsWith("\x1b[<")) {
+			this.#cancelScrollCursorTimer();
+			this.requestRender();
 		}
 		// Ctrl+C/Esc use app-level double-press windows. Give those gestures one
 		// frame to drain queued input before an ordinary repaint; delaying every
@@ -3552,6 +3590,21 @@ export class TUI extends Container {
 			} while (this.#imageBudget.endPass());
 			this.#inPlaceReplayBase = undefined;
 			const history = plan.history;
+			// Replaying first would clip the enlarged card for one frame, then
+			// retire its displaced rows and paint the whole screen a second time.
+			if (
+				this.#refillIfShorter &&
+				!history &&
+				!provider.isViewportBrowsing?.() &&
+				!this.#clearScrollbackOnNextRender &&
+				this.#providerViewportTop + viewport.length < height &&
+				provider.beginHistoryReplay
+			) {
+				this.#refillIfShorter = false;
+				provider.beginHistoryReplay();
+				this.#inPlaceReplayRequested = true;
+				continue;
+			}
 			if (
 				history?.kind !== "replay" ||
 				history.id <= this.#acceptedHistoryBatchId ||
@@ -3733,6 +3786,74 @@ export class TUI extends Container {
 	}
 
 	/**
+	 * A tool toggle in a full window moves the rows above the card, but the
+	 * rows below it stay put. Scroll only a verified prefix into history, then
+	 * use IL/DL to put the unchanged suffix back before patching the card.
+	 * Undefined means the ordinary sequential write is needed instead.
+	 */
+	#patchToolFrame(
+		width: number,
+		height: number,
+		history: PreparedLines,
+		viewport: PreparedLines,
+		replayMirrors: number | undefined,
+	): string | undefined {
+		const top = this.#providerViewportTop;
+		if (top + this.#providerWindow.length !== height || top > this.#historyTail.length) return undefined;
+		const start = replayMirrors === undefined ? top : 0;
+		const overflow = start + history.rows.length + viewport.rows.length - height;
+		if (overflow < 0 || overflow >= height) return undefined;
+		// An append still includes the old mirrors; a replay supplies its own.
+		const drop = replayMirrors === undefined ? Math.min(overflow, this.#mirrorRows) : this.#mirrorRows;
+		const push = replayMirrors === undefined ? overflow - drop : overflow;
+		const shift = drop + push - (replayMirrors ?? 0);
+		if (Math.abs(shift) >= height) return undefined;
+		const previous = (row: number) =>
+			row < top
+				? this.#historyTail[this.#historyTail.length - top + row]
+				: this.#providerPreparedRows[row - top]?.raw;
+		const next = (row: number) => {
+			const index = row + overflow - start;
+			if (index < 0) return previous(row + shift);
+			return (history.rows[index] ?? viewport.rows[index - history.rows.length])!.raw;
+		};
+		// Never push stale live rows. Images and scaled glyphs can span rows,
+		// so they need the sequential writer's placement and spacer handling.
+		for (let row = -push; row < 0; row++) {
+			if (next(row) !== previous(row + shift)) return undefined;
+		}
+		const special = (line: PreparedLine) => line.isImage || isOsc66Line(line.line);
+		if (history.rows.some(special) || viewport.rows.some(special) || this.#providerPreparedRows.some(special)) {
+			return undefined;
+		}
+		let end = height;
+		const minimumEnd = Math.max(2, start, Math.abs(shift));
+		while (end > minimumEnd && previous(end - 1) === next(end - 1)) end--;
+		// tmux marks the whole scroll region dirty, including rows moved back
+		// in the same sync frame. Keep the suffix outside it. Other terminals
+		// may only record full-screen line feeds in native scrollback.
+		const bounded = shift !== 0 && end < height && (push === 0 || classifyTerminalMultiplexer() === "tmux");
+		let buffer = bounded ? `\x1b[1;${end}r` : "";
+		if (shift > 0) {
+			const remove = shift - push;
+			if (remove > 0) buffer += `\x1b[1;1H\x1b[${remove}M`;
+			if (push > 0) buffer += `\x1b[${bounded ? end : height};1H${"\n".repeat(push)}`;
+			if (!bounded && end < height) buffer += `\x1b[${end - shift + 1};1H\x1b[${shift}L`;
+		} else if (shift < 0) {
+			buffer += `\x1b[1;1H\x1b[${-shift}L`;
+		}
+		if (bounded) buffer += "\x1b[r";
+		for (let row = Math.max(0, start - overflow); row < end; row++) {
+			const old = row + shift;
+			if (old >= 0 && old < end && previous(old) === next(row)) continue;
+			const index = row + overflow - start;
+			const line = history.rows[index] ?? viewport.rows[index - history.rows.length]!;
+			buffer += `\x1b[${row + 1};1H${this.#lineRewriteSequence(line, width, row)}`;
+		}
+		return buffer;
+	}
+
+	/**
 	 * Physical write transaction: append an ordinary batch, or bottom-split one
 	 * complete replay into a history remainder and final viewport, then serialize
 	 * the whole result in one terminal write before acknowledgement.
@@ -3902,6 +4023,23 @@ export class TUI extends Container {
 		// then repaint from row zero.
 		const destructiveReset = this.#clearScrollbackOnNextRender;
 		const compactReplay = destructiveReset && classifyTerminalMultiplexer() === "tmux";
+		const patch =
+			!destructiveReset &&
+			!restorePrefix &&
+			!this.#pendingAltExit &&
+			(inPlaceBase !== undefined ||
+				(this.#refillIfShorter && history?.kind !== "replay" && !this.#forceViewportRepaintOnNextRender)) &&
+			width === this.#previousWidth &&
+			height === this.#previousHeight
+				? this.#patchToolFrame(
+						width,
+						height,
+						preparedHistory,
+						prepared,
+						inPlaceBase === undefined ? undefined : inPlaceBase - inPlaceStart,
+					)
+				: undefined;
+		this.#refillIfShorter = false;
 		if (destructiveReset) {
 			this.#providerViewportTop = 0;
 			this.#providerWindow = [];
@@ -4015,7 +4153,8 @@ export class TUI extends Container {
 		if (destructiveReset) buffer += `${LINE_TERMINATOR}\x1b[H\x1b[2J\x1b[3J`;
 		for (const sequence of this.#imageBudget.takeTransmits()) append(sequence);
 		for (const sequence of this.#imageBudget.takeVirtualPlacements()) append(sequence);
-		buffer += restorePrefix + mirrorDelete;
+		buffer += restorePrefix;
+		if (patch === undefined) buffer += mirrorDelete;
 		const diffable =
 			geometryStable &&
 			historyRows.length === 0 &&
@@ -4024,7 +4163,9 @@ export class TUI extends Container {
 			!destructiveReset &&
 			inPlaceBase === undefined &&
 			this.#providerWindow.length > 0;
-		if (diffable) {
+		if (patch !== undefined) {
+			buffer += patch;
+		} else if (diffable) {
 			for (let index = 0; index < rows; index++) {
 				if (
 					!this.#rowNeedsRewrite(
@@ -4099,7 +4240,7 @@ export class TUI extends Container {
 		const mutableTop = newTop + replayViewportRows;
 		if (history !== undefined) {
 			this.#recordScreenHistory(history, height);
-			if (provider?.isViewportBrowsing && acceptedRows.length > 0) {
+			if (acceptedRows.length > 0) {
 				const keep = Math.max(0, height - acceptedRows.length);
 				this.#historyTail =
 					keep === 0 ? acceptedRows.slice(-height) : [...this.#historyTail.slice(-keep), ...acceptedRows];
@@ -4830,7 +4971,7 @@ export class TUI extends Container {
 		return {
 			row: Math.max(0, Math.min(cursorPos.row, totalLines - 1)),
 			col: Math.max(0, cursorPos.col),
-			visible: this.#showHardwareCursor,
+			visible: this.#showHardwareCursor && !this.#scrollCursorTimer,
 		};
 	}
 
