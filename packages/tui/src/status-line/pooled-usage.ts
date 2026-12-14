@@ -1,4 +1,10 @@
-import { resolveUsedFraction, type UsageLimit, type UsageReport } from "@oh-my-pi/pi-ai";
+import {
+	classifyUsageWindow,
+	resolveUsedFraction,
+	type UsageLimit,
+	type UsageReport,
+	type UsageWindowClass,
+} from "@oh-my-pi/pi-ai";
 import { hostMatchesUrl } from "@oh-my-pi/pi-catalog/hosts";
 import type { Model } from "@oh-my-pi/pi-catalog/types";
 import { formatDuration } from "@oh-my-pi/pi-utils";
@@ -33,13 +39,6 @@ export interface PooledProviderUsage {
 export type PooledUsageSummary = ReadonlyMap<string, PooledProviderUsage>;
 
 type PooledWindowId = "5h" | "7d" | "7d:fable";
-
-/** Window labels and ids emitted by SpriliCred/upstream providers. */
-const POOLED_WINDOW_IDS: Readonly<Record<string, PooledWindowId>> = {
-	"5h": "5h",
-	"7d": "7d",
-	"7d:fable": "7d:fable",
-};
 
 /** A usage report SpriliCred produced for one of its pooled accounts. */
 export function isPooledUsageReport(report: unknown): report is UsageReport {
@@ -98,53 +97,34 @@ export function pooledProviderMatches(activeProvider: string | undefined, report
 	return resolvePooledProvider(activeProvider) === reportProvider;
 }
 
-function remainingPercent(limit: object): number | undefined {
-	if (!("amount" in limit) || !limit.amount || typeof limit.amount !== "object") return undefined;
-	const { amount } = limit;
-	const usedFraction = "usedFraction" in amount ? amount.usedFraction : undefined;
-	const used = "used" in amount ? amount.used : undefined;
-	const usedPct =
-		typeof usedFraction === "number" && Number.isFinite(usedFraction)
-			? usedFraction * 100
-			: typeof used === "number" && Number.isFinite(used)
-				? used
-				: undefined;
-	if (usedPct === undefined) return undefined;
-	return Math.min(100, Math.max(0, 100 - usedPct));
-}
-
-export function pooledWindowId(limit: object): PooledWindowId | undefined {
-	const scope = "scope" in limit ? limit.scope : undefined;
-	const window = "window" in limit ? limit.window : undefined;
-	const windowObject = window && typeof window === "object" ? window : undefined;
-	const scopeObject = scope && typeof scope === "object" ? scope : undefined;
-	const rawId = "id" in limit ? limit.id : undefined;
-	const scopeTier = scopeObject && "tier" in scopeObject ? scopeObject.tier : undefined;
-	const scopeWindowId = scopeObject && "windowId" in scopeObject ? scopeObject.windowId : undefined;
-	const normalizedRawId = typeof rawId === "string" ? rawId.trim().toLowerCase() : undefined;
-	const normalizedTier = typeof scopeTier === "string" ? scopeTier.trim().toLowerCase() : undefined;
-	const normalizedScopeWindowId = typeof scopeWindowId === "string" ? scopeWindowId.trim().toLowerCase() : undefined;
+/**
+ * Pool window of a limit: Claude's model-scoped `7d:fable` cap, else its
+ * standard 5h or 7d window ({@link classifyUsageWindow}).
+ */
+export function pooledWindowId(limit: UsageLimit): PooledWindowId | undefined {
+	const id = typeof limit.id === "string" ? limit.id.trim().toLowerCase() : undefined;
+	const tier = limit.scope?.tier;
+	const scopeWindowId = limit.scope?.windowId;
 	if (
-		normalizedRawId === "7d:fable" ||
-		normalizedRawId?.endsWith(":7d:fable") ||
-		(normalizedTier === "fable" && normalizedScopeWindowId === "7d")
+		id?.endsWith(":7d:fable") ||
+		(typeof tier === "string" &&
+			tier.trim().toLowerCase() === "fable" &&
+			typeof scopeWindowId === "string" &&
+			scopeWindowId.trim().toLowerCase() === "7d") ||
+		[id, scopeWindowId, limit.window?.id, limit.window?.label].some(
+			name => typeof name === "string" && name.trim().toLowerCase() === "7d:fable",
+		)
 	)
 		return "7d:fable";
-	const candidates = [
-		windowObject && "label" in windowObject ? windowObject.label : undefined,
-		windowObject && "id" in windowObject ? windowObject.id : undefined,
-		scopeObject && "windowId" in scopeObject ? scopeObject.windowId : undefined,
-		rawId,
-	];
-	for (const candidate of candidates) {
-		if (typeof candidate !== "string") continue;
-		const normalized = candidate.trim().toLowerCase();
-		if (normalized === "5 hour" || normalized === "five hour") return "5h";
-		if (normalized === "weekly" || normalized === "7 day") return "7d";
-		if (normalized === "7d:fable") return "7d:fable";
-		if (Object.hasOwn(POOLED_WINDOW_IDS, candidate)) return POOLED_WINDOW_IDS[candidate];
-	}
-	return undefined;
+	const windowClass = classifyUsageWindow(limit);
+	return windowClass === "5h" || windowClass === "7d" ? windowClass : undefined;
+}
+
+/** Standard window of an aggregated stat: by duration when its bucket has one, else by its label. */
+export function statWindowClass(stat: ProviderWindowStat): UsageWindowClass | undefined {
+	return classifyUsageWindow({
+		window: stat.durationMs === undefined ? { label: stat.window } : { durationMs: stat.durationMs },
+	});
 }
 
 /** Per-window capacity stat shared by `omp usage` and the TUI. */
@@ -238,9 +218,9 @@ function averageUsedPercent(
 	let total = 0;
 	let count = 0;
 	for (const account of accounts) {
-		const remaining = account.get(id);
-		if (remaining === undefined) continue;
-		total += 100 - remaining;
+		const used = account.get(id);
+		if (used === undefined) continue;
+		total += used;
 		count++;
 	}
 	return count === 0 ? undefined : total / count;
@@ -253,7 +233,7 @@ function toWindow(usedPercent: number | undefined): PooledUsageWindow | undefine
 /** Summarize pooled reports per provider; null when `reports` holds no pooled account with a recognized window. */
 export function summarizePooledUsage(reports: unknown): PooledUsageSummary | null {
 	if (!Array.isArray(reports)) return null;
-	// Provider → one window→remaining map per pooled account (dynamic keys, built at runtime).
+	// Provider → one window→used-percent map per pooled account (dynamic keys, built at runtime).
 	const byProvider = new Map<string, Array<Map<PooledWindowId, number>>>();
 	const codexReports: UsageReport[] = [];
 	for (const report of reports) {
@@ -265,13 +245,15 @@ export function summarizePooledUsage(reports: unknown): PooledUsageSummary | nul
 		}
 		const windows = new Map<PooledWindowId, number>();
 		for (const limit of report.limits) {
-			if (!limit || typeof limit !== "object") continue;
+			if (!limit || typeof limit !== "object" || !limit.amount || typeof limit.amount !== "object") continue;
 			const id = pooledWindowId(limit);
-			const remaining = remainingPercent(limit);
-			if (id === undefined || remaining === undefined) continue;
+			if (id === undefined) continue;
+			const fraction = resolveUsedFraction(limit);
+			if (typeof fraction !== "number" || !Number.isFinite(fraction)) continue;
+			const used = Math.min(100, Math.max(0, fraction * 100));
 			// Duplicate ids within one account keep the tighter reading.
 			const prior = windows.get(id);
-			windows.set(id, prior === undefined ? remaining : Math.min(prior, remaining));
+			windows.set(id, prior === undefined ? used : Math.max(prior, used));
 		}
 		if (windows.size === 0) continue;
 		const accounts = byProvider.get(provider);
@@ -289,15 +271,11 @@ export function summarizePooledUsage(reports: unknown): PooledUsageSummary | nul
 		if (fableWeekly) entry.fableWeekly = fableWeekly;
 		summary.set(provider, entry);
 	}
-	const weekly = computeProviderWindowStats(codexReports).find(stat => {
-		if (stat.meter !== "chat") return false;
-		// Some provider windows are reported a minute short of seven days.
-		if (stat.durationMs !== undefined) return Math.abs(stat.durationMs - 7 * 86_400_000) <= 60_000;
-		return stat.window.toLowerCase() === "weekly" || stat.window === "7d";
-	});
+	const codexStats = computeProviderWindowStats(codexReports);
+	const weekly = codexStats.find(stat => stat.meter === "chat" && statWindowClass(stat) === "7d");
 	// SpriliCred reports what each Pro 500 account has left for Ultrafast as
 	// its own meter; averaged over those accounts, like Claude's 7d:fable.
-	const ultrafast = computeProviderWindowStats(codexReports)
+	const ultrafast = codexStats
 		.filter(stat => stat.meter === "ultrafast" && stat.accounts > 0)
 		.map(stat => (stat.usedAccounts / stat.accounts) * 100)
 		.reduce<number | undefined>((max, used) => (max === undefined || used > max ? used : max), undefined);

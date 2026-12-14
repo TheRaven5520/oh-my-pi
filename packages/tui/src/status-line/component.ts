@@ -1,6 +1,12 @@
 import * as path from "node:path";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
-import type { AssistantMessage, UsageLimit, UsageReport } from "@oh-my-pi/pi-ai";
+import {
+	type AssistantMessage,
+	classifyUsageWindow,
+	type UsageLimit,
+	type UsageReport,
+	type UsageWindowClass,
+} from "@oh-my-pi/pi-ai";
 import {
 	getAntigravityCounterKeyForModel,
 	scopeAntigravityLimitsForModel,
@@ -174,7 +180,7 @@ const MONTHLY_SUBSCRIPTION_PROVIDERS: Record<string, true> = {
 /** A displayable limit after provider, account, model, and window filtering. */
 interface UsageWindowCandidate {
 	id?: string;
-	windowClass: "5h" | "daily" | "7d" | "monthly";
+	windowClass: UsageWindowClass;
 	fraction: number;
 	resetsAt?: number;
 }
@@ -590,6 +596,8 @@ export class StatusLineComponent<TSession extends StatusLineSession = StatusLine
 	};
 	#statusLineInputRevision = 0;
 	#statusLineClockTick = 0;
+	/** Last `render` output; returned again when the rows are unchanged so parent memos hold. */
+	#lastRenderLines: readonly string[] = [];
 	/** Reused probe buffer for {@link #readStatusLineExternalInputs}; handed to the new cache entry on a miss. */
 	#externalInputsProbe = new StatusLineExternalInputs();
 	/** `adjustHsv` result for the gauge's threshold tint; pure in its source hex. */
@@ -1974,7 +1982,7 @@ export class StatusLineComponent<TSession extends StatusLineSession = StatusLine
 		});
 		const resetSnapshot =
 			activeProvider === "openai-codex" ? this.#normalizeCodexResetSnapshot(reports, activeIdentity) : null;
-		const usageChanged = this.#cachedUsage !== normalized;
+		const usageChanged = !Bun.deepEquals(this.#cachedUsage, normalized);
 		this.#cachedUsage = normalized;
 		this.#usageFetchedAt = Date.now();
 		// Usage fetch is async; without a repaint the top border stays blank until
@@ -2171,25 +2179,8 @@ export class StatusLineComponent<TSession extends StatusLineSession = StatusLine
 				if (typeof fraction !== "number") continue;
 				const window =
 					"window" in limit && limit.window && typeof limit.window === "object" ? limit.window : undefined;
-				const windowId = "windowId" in scope ? scope.windowId : undefined;
-				const durationValue = window && "durationMs" in window ? window.durationMs : undefined;
-				const durationMs = typeof durationValue === "number" ? durationValue : undefined;
-				const subscriptionWindow =
-					windowId === "5h" || windowId === "7d"
-						? windowId
-						: windowId === "daily" || windowId === "24h" || windowId === "1d"
-							? "daily"
-							: durationMs !== undefined && Math.abs(durationMs - 5 * 3_600_000) <= 60_000
-								? "5h"
-								: durationMs !== undefined && Math.abs(durationMs - 86_400_000) <= 60_000
-									? "daily"
-									: durationMs !== undefined && Math.abs(durationMs - 7 * 86_400_000) <= 60_000
-										? "7d"
-										: undefined;
-				const windowClass =
-					subscriptionWindow ??
-					(monthlySubscriptionProvider && (windowId === "monthly" || windowId === "30d") ? "monthly" : undefined);
-				if (!windowClass) continue;
+				const windowClass = classifyUsageWindow(usageLimit);
+				if (!windowClass || (windowClass === "monthly" && !monthlySubscriptionProvider)) continue;
 
 				const modelId = normalizeUsageScopeValue("modelId" in scope ? scope.modelId : undefined);
 				if (modelId && modelId !== activeModelId) continue;
@@ -3869,6 +3860,9 @@ export class StatusLineComponent<TSession extends StatusLineSession = StatusLine
 			this.#lastRenderEndsWithStatusLine = false;
 			lines.push(...this.#sortedHookStatuses.map(text => truncateToWidth(sanitizeStatusText(text), width)));
 		}
+		const last = this.#lastRenderLines;
+		if (lines.length === last.length && lines.every((line, i) => line === last[i])) return last;
+		this.#lastRenderLines = lines;
 		return lines;
 	}
 }

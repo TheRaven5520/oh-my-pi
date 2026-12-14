@@ -657,11 +657,23 @@ export class Editor implements Component, Focusable {
 	// Line measurement + word-wrap cache shared by #layoutText,
 	// #buildVisualLineMap, and key handlers within a frame. Line text is a
 	// sound key (strings are immutable); cleared on layout-width or
-	// width-config (Hangul jamo setting) change and size-bounded so stale
-	// lines don't accumulate.
+	// width-config (Hangul jamo setting) change and size-bounded relative to
+	// the draft so stale lines don't accumulate.
 	#wrapCache = new Map<string, WrapEntry>();
 	#wrapCacheWidth = -1;
 	#wrapCacheEpoch = -1;
+	/** Last `#layoutText` result and the inputs it was built from. `lines` is a
+	 *  snapshot: the buffer's line array is edited in place. */
+	#layoutMemo:
+		| {
+				lines: string[];
+				cursorLine: number;
+				cursorCol: number;
+				width: number;
+				epoch: number;
+				layout: LayoutLine[];
+		  }
+		| undefined;
 	/** Last `#getPromptGutter` result, keyed by (gutter string, clamped gutter width). */
 	#promptGutterCache: { source: string; firstLine: string; continuation: string; width: number } | undefined;
 	#paddingXOverride: number | undefined;
@@ -2564,7 +2576,9 @@ export class Editor implements Component, Focusable {
 		}
 		let entry = this.#wrapCache.get(line);
 		if (entry === undefined) {
-			if (this.#wrapCache.size >= 256) {
+			// Bound relative to the draft: a fixed cap below the draft's line count
+			// would clear and re-measure every line on every frame.
+			if (this.#wrapCache.size >= Math.max(256, this.#state.lines.length * 2)) {
 				this.#wrapCache.clear();
 			}
 			entry = { width: visibleWidth(line), chunks: null };
@@ -2580,6 +2594,33 @@ export class Editor implements Component, Focusable {
 	}
 
 	#layoutText(contentWidth: number): LayoutLine[] {
+		const { lines, cursorLine, cursorCol } = this.#state;
+		const epoch = getWidthConfigEpoch();
+		const memo = this.#layoutMemo;
+		if (
+			memo !== undefined &&
+			memo.width === contentWidth &&
+			memo.epoch === epoch &&
+			memo.cursorLine === cursorLine &&
+			memo.cursorCol === cursorCol &&
+			memo.lines.length === lines.length &&
+			memo.lines.every((line, i) => line === lines[i])
+		) {
+			return memo.layout;
+		}
+		const layoutLines = this.#computeLayout(contentWidth);
+		this.#layoutMemo = {
+			lines: lines.slice(),
+			cursorLine,
+			cursorCol,
+			width: contentWidth,
+			epoch,
+			layout: layoutLines,
+		};
+		return layoutLines;
+	}
+
+	#computeLayout(contentWidth: number): LayoutLine[] {
 		const layoutLines: LayoutLine[] = [];
 
 		if (this.#state.lines.length === 0 || (this.#state.lines.length === 1 && this.#state.lines[0] === "")) {

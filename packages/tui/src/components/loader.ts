@@ -127,6 +127,8 @@ export class Loader extends Text {
 	#working?: { spec: () => WorkingRowSpec; interrupt: () => void };
 	#workingNative?: { key: string; node: NativeNode };
 	#nativeTimer?: NodeJS.Timeout;
+	/** Last `render` output; returned again when a frame paints identical rows so parent memos hold. */
+	#lastLines: readonly string[] = [];
 
 	constructor(
 		ui: TUI,
@@ -223,6 +225,9 @@ export class Loader extends Text {
 				if (gap >= 2) lines[1] = body + padding(gap) + trailer;
 			}
 		}
+		const last = this.#lastLines;
+		if (lines.length === last.length && lines.every((line, i) => line === last[i])) return last;
+		this.#lastLines = lines;
 		return lines;
 	}
 

@@ -169,6 +169,58 @@ export function resolveUsedFraction(limit: UsageLimit): number | undefined {
 	return undefined;
 }
 
+/** Standard subscription window a limit belongs to. */
+export type UsageWindowClass = "5h" | "daily" | "7d" | "monthly";
+
+const USAGE_WINDOW_TOLERANCE_MS = 60_000;
+
+/** Window ids and labels providers emit, lower-cased. */
+const USAGE_WINDOW_NAMES: Readonly<Record<string, UsageWindowClass>> = {
+	"5h": "5h",
+	"5 hour": "5h",
+	"five hour": "5h",
+	daily: "daily",
+	"24h": "daily",
+	"1d": "daily",
+	"7d": "7d",
+	weekly: "7d",
+	"7 day": "7d",
+	monthly: "monthly",
+	"30d": "monthly",
+};
+
+/** The standard window `name` spells, if any. */
+function usageWindowNamed(name: unknown): UsageWindowClass | undefined {
+	if (typeof name !== "string") return undefined;
+	const normalized = name.trim().toLowerCase();
+	return Object.hasOwn(USAGE_WINDOW_NAMES, normalized) ? USAGE_WINDOW_NAMES[normalized] : undefined;
+}
+
+/**
+ * Classify a limit into a standard subscription window. A recognized window id
+ * (scope window id, then window id) is canonical and wins over a conflicting
+ * duration; without one, a duration within a minute of 5h, 24h or 7d decides
+ * (some providers report a week a minute short); last, the window label or the
+ * limit id. Monthly windows are recognized by name only, since month lengths
+ * vary. Fields are re-checked at runtime because pooled reports arrive as
+ * untrusted JSON.
+ */
+export function classifyUsageWindow(limit: {
+	readonly id?: string;
+	readonly window?: Partial<Pick<UsageWindow, "id" | "label" | "durationMs">>;
+	readonly scope?: Pick<UsageScope, "windowId">;
+}): UsageWindowClass | undefined {
+	const byId = usageWindowNamed(limit.scope?.windowId) ?? usageWindowNamed(limit.window?.id);
+	if (byId) return byId;
+	const durationMs = limit.window?.durationMs;
+	if (typeof durationMs === "number" && Number.isFinite(durationMs)) {
+		if (Math.abs(durationMs - 5 * 3_600_000) <= USAGE_WINDOW_TOLERANCE_MS) return "5h";
+		if (Math.abs(durationMs - 86_400_000) <= USAGE_WINDOW_TOLERANCE_MS) return "daily";
+		if (Math.abs(durationMs - 7 * 86_400_000) <= USAGE_WINDOW_TOLERANCE_MS) return "7d";
+	}
+	return usageWindowNamed(limit.window?.label) ?? usageWindowNamed(limit.id);
+}
+
 /**
  * One recorded usage-limit snapshot: a single limit window of one account at
  * a point in time. The usage cache itself is latest-snapshot-only; history
