@@ -1862,7 +1862,14 @@ async function openCodexWebSocketTransport(
 			liveSteers.flatMap(steer => steer.items),
 		);
 		if (plan.kind === "attach") {
-			recordCodexTurnRequestDiagnostics(websocketState, chainedBody, "websocket", canAppendBeforeRequest);
+			const steeredInput = chainedBody.input;
+			recordCodexTurnRequestDiagnostics(
+				websocketState,
+				chainedBody,
+				"websocket",
+				canAppendBeforeRequest,
+				Array.isArray(steeredInput) ? Buffer.byteLength(JSON.stringify(steeredInput)) : 2,
+			);
 			requestContext.rawRequestDump.body = chainedBody;
 			return {
 				eventStream: websocketConnection.streamRequest(
@@ -1871,7 +1878,9 @@ async function openCodexWebSocketTransport(
 					requestSetup.requestSignal,
 					onSseEvent,
 				),
-				requestBodyForState: structuredCloneJSON(requestContext.transformedBody),
+				// Shallow snapshot: later top-level edits to the body (access-program
+				// drop) must not reach chain state; nested values are never mutated.
+				requestBodyForState: { ...requestContext.transformedBody },
 				transport: "websocket",
 			};
 		}
@@ -1914,8 +1923,17 @@ async function openCodexWebSocketTransport(
 	if (replacementWebsocketRequest !== undefined) {
 		websocketRequest = replacementWebsocketRequest as typeof websocketRequest;
 	}
-	recordCodexTurnRequestDiagnostics(websocketState, websocketRequest, "websocket", canAppendBeforeRequest);
-	const requestBodyForState = structuredCloneJSON(requestContext.transformedBody);
+	const wire = stringifyCodexWireBody(websocketRequest);
+	recordCodexTurnRequestDiagnostics(
+		websocketState,
+		websocketRequest,
+		"websocket",
+		canAppendBeforeRequest,
+		wire.inputJsonBytes,
+	);
+	// Shallow snapshot (see the attach path above); the next turn's chain check
+	// compares against it, so it must not alias the live body's top level.
+	const requestBodyForState: RequestBody = { ...requestContext.transformedBody };
 	// `onPayload` may rewrite the outgoing frame (e.g. drop `stream_options`);
 	// recorded state must reflect what was actually sent — the sequential-cutoff
 	// summary decoder keys off it.
@@ -1938,7 +1956,7 @@ async function openCodexWebSocketTransport(
 			retryBudget: CODEX_WEBSOCKET_RETRY_BUDGET,
 		});
 	const eventStream = websocketConnection.streamRequest(
-		{ send: websocketRequest },
+		{ send: websocketRequest, payload: wire.json },
 		timeouts,
 		requestSetup.requestSignal,
 		onSseEvent,
@@ -1987,38 +2005,40 @@ async function openCodexSseTransport(
 	requestBodyForState: RequestBody;
 	transport: CodexTransport;
 }> {
-	const open = async (wireBody: RequestBody) => {
-		// Keep the 400 dump honest: record the body actually sent on the wire.
-		requestContext.rawRequestDump.body = wireBody;
-		return requestSetup.wrapCodexSseStream(
-			await openCodexSseEventStream(
-				requestContext.url,
-				requestContext.requestHeaders,
-				requestContext.accountId,
-				requestContext.apiKey,
-				requestContext.transportSessionId,
-				wireBody,
-				state,
-				requestContext.turnState,
-				requestContext.responsesLite,
-				requestContext.codexClientVersion,
-				requestContext.requestMetadata,
-				requestSetup.requestSignal,
-				requestSetup.firstEventTimeoutMs,
-				options?.codexSseMaxAttempts,
-				bindSseDebugObserver(options?.onSseEvent, model),
-				options?.fetch,
-			),
-		);
-	};
 	const canAppendBeforeRequest = state?.canAppend === true;
 	let wireBody = body;
 	const replacementWireBody = await options?.onPayload?.(wireBody, model);
 	if (replacementWireBody !== undefined) {
 		wireBody = replacementWireBody as RequestBody;
 	}
-	recordCodexTurnRequestDiagnostics(state, wireBody, "sse", canAppendBeforeRequest);
-	return { eventStream: await open(wireBody), requestBodyForState: structuredCloneJSON(wireBody), transport: "sse" };
+	const wire = stringifyCodexWireBody(wireBody);
+	recordCodexTurnRequestDiagnostics(state, wireBody, "sse", canAppendBeforeRequest, wire.inputJsonBytes);
+	// Keep the 400 dump honest: record the body actually sent on the wire.
+	requestContext.rawRequestDump.body = wireBody;
+	const eventStream = requestSetup.wrapCodexSseStream(
+		await openCodexSseEventStream(
+			requestContext.url,
+			requestContext.requestHeaders,
+			requestContext.accountId,
+			requestContext.apiKey,
+			requestContext.transportSessionId,
+			wireBody,
+			wire.json,
+			state,
+			requestContext.turnState,
+			requestContext.responsesLite,
+			requestContext.codexClientVersion,
+			requestContext.requestMetadata,
+			requestSetup.requestSignal,
+			requestSetup.firstEventTimeoutMs,
+			options?.codexSseMaxAttempts,
+			bindSseDebugObserver(options?.onSseEvent, model),
+			options?.fetch,
+		),
+	);
+	// SSE turns never chain, so the sent body is read (stream options, service
+	// tier) but never kept as a chain baseline: no snapshot needed.
+	return { eventStream, requestBodyForState: wireBody, transport: "sse" };
 }
 
 function isJsonWhitespaceOnly(value: string): boolean {
@@ -2704,7 +2724,8 @@ class CodexStreamProcessor {
 				// baseline, which no longer matches the transcript.
 				resetCodexWebSocketAppendState(state);
 			} else {
-				state.lastRequest = structuredCloneJSON(runtime.requestBodyForState);
+				// `requestBodyForState` is already this request's private snapshot.
+				state.lastRequest = runtime.requestBodyForState;
 				const nativeOutputItems = runtime.finalizeNativeOutputItems();
 				const replayableResponseItems = sanitizeOpenAIResponsesAssistantHistoryItemsForReplay(
 					structuredCloneJSON(nativeOutputItems),
@@ -3552,16 +3573,67 @@ export function getOpenAICodexTransportDetails(
 	};
 }
 
-const codexDiagnosticsTextEncoder = new TextEncoder();
-
-function jsonByteLength(value: unknown): number {
-	const json = JSON.stringify(value);
-	return codexDiagnosticsTextEncoder.encode(json === undefined ? "undefined" : json).byteLength;
-}
-
 function hashJson(value: unknown): string {
 	const json = JSON.stringify(value);
 	return String(Bun.hash(json === undefined ? "undefined" : json));
+}
+
+/** Wire JSON of a Codex request plus the UTF-8 byte length of its `input` value (diagnostics). */
+interface CodexWireJson {
+	json: string;
+	inputJsonBytes: number;
+}
+
+// Stands in for `input` while the rest of the body is serialized. Random per
+// process, so no request content can contain it.
+const CODEX_INPUT_PLACEHOLDER = `omp-codex-input-${crypto.randomUUID()}`;
+const CODEX_INPUT_PLACEHOLDER_JSON = JSON.stringify(CODEX_INPUT_PLACEHOLDER);
+
+/**
+ * `JSON.stringify(body)`, measuring the `input` array's serialized size on the
+ * way: the transcript is serialized once for both the wire and
+ * {@link OpenAICodexTurnRequestDiagnostics.inputJsonBytes}. The placeholder
+ * keeps `input` at its own key position, so the bytes match a plain stringify.
+ */
+function stringifyCodexWireBody(body: Record<string, unknown>): CodexWireJson {
+	const input = body.input;
+	if (!Array.isArray(input)) return { json: JSON.stringify(body), inputJsonBytes: 2 };
+	const inputJson = JSON.stringify(input);
+	const shell = JSON.stringify({ ...body, input: CODEX_INPUT_PLACEHOLDER });
+	const at = shell.indexOf(CODEX_INPUT_PLACEHOLDER_JSON);
+	return {
+		json: `${shell.slice(0, at)}${inputJson}${shell.slice(at + CODEX_INPUT_PLACEHOLDER_JSON.length)}`,
+		inputJsonBytes: Buffer.byteLength(inputJson),
+	};
+}
+
+// Content hashes of tool `parameters`, keyed by identity. The schema adapters
+// return memoized, immutable objects per wire schema, so the same object
+// recurs on every request and its JSON is hashed once.
+const codexToolSchemaHashes = new WeakMap<object, string>();
+
+/** Content hash of a `tools` array; equal arrays (by JSON) hash equal. */
+function hashCodexTools(tools: unknown): string {
+	if (!Array.isArray(tools)) return hashJson(tools);
+	const parts: string[] = [];
+	for (const tool of tools as unknown[]) {
+		if (!tool || typeof tool !== "object" || !("parameters" in tool)) {
+			parts.push(JSON.stringify(tool) ?? "undefined");
+			continue;
+		}
+		const { parameters, ...rest } = tool;
+		if (!parameters || typeof parameters !== "object") {
+			parts.push(JSON.stringify(tool));
+			continue;
+		}
+		let schemaHash = codexToolSchemaHashes.get(parameters);
+		if (schemaHash === undefined) {
+			schemaHash = hashJson(parameters);
+			codexToolSchemaHashes.set(parameters, schemaHash);
+		}
+		parts.push(`${JSON.stringify(rest)}#${schemaHash}`);
+	}
+	return hashJson(parts);
 }
 
 function parseCodexServiceTier(value: unknown): ServiceTier | undefined {
@@ -3676,13 +3748,14 @@ function describeCodexInputItemType(item: unknown): string {
 	return typeof item;
 }
 
-function createCodexOptionsHash(request: Record<string, unknown>): string {
+function createCodexOptionsHash(request: Record<string, unknown>, toolsHash: string | undefined): string {
 	const options: Record<string, unknown> = {};
 	for (const key in request) {
 		if (key === "input" || key === "previous_response_id" || key === "type" || key === "client_metadata") {
 			continue;
 		}
-		options[key] = request[key];
+		// Tools enter through their memoized hash instead of being re-serialized.
+		options[key] = key === "tools" ? toolsHash : request[key];
 	}
 	return hashJson(options);
 }
@@ -3691,12 +3764,13 @@ function buildCodexTurnRequestDiagnostics(
 	request: Record<string, unknown>,
 	transport: CodexTransport,
 	canAppendBeforeRequest: boolean,
+	inputJsonBytes: number,
 ): OpenAICodexTurnRequestDiagnostics {
 	const input = request.input;
 	const inputItems = Array.isArray(input) ? input : [];
 	const inputItemTypes = inputItems.map(describeCodexInputItemType);
 	const promptCacheKey = typeof request.prompt_cache_key === "string" ? request.prompt_cache_key : undefined;
-	const toolsHash = request.tools === undefined ? undefined : hashJson(request.tools);
+	const toolsHash = request.tools === undefined ? undefined : hashCodexTools(request.tools);
 	return {
 		transport,
 		previousResponseIdPresent:
@@ -3704,19 +3778,21 @@ function buildCodexTurnRequestDiagnostics(
 		inputItemCount: inputItems.length,
 		inputItemTypes,
 		...(inputItemTypes[0] ? { firstInputItemType: inputItemTypes[0] } : {}),
-		inputJsonBytes: jsonByteLength(inputItems),
+		inputJsonBytes,
 		...(promptCacheKey !== undefined ? { promptCacheKey } : {}),
 		...(toolsHash !== undefined ? { toolsHash } : {}),
-		optionsHash: createCodexOptionsHash(request),
+		optionsHash: createCodexOptionsHash(request, toolsHash),
 		canAppendBeforeRequest,
 	};
 }
 
+/** `inputJsonBytes` comes from the wire serialization ({@link stringifyCodexWireBody}). */
 function recordCodexTurnRequestDiagnostics(
 	state: CodexWebSocketSessionState | undefined,
 	request: Record<string, unknown>,
 	transport: CodexTransport,
 	canAppendBeforeRequest: boolean,
+	inputJsonBytes: number,
 ): void {
 	if (!state) return;
 	const input = request.input;
@@ -3733,7 +3809,7 @@ function recordCodexTurnRequestDiagnostics(
 		state.stats.lastPreviousResponseId = undefined;
 	}
 	state.stats.lastTurn = {
-		request: buildCodexTurnRequestDiagnostics(request, transport, canAppendBeforeRequest),
+		request: buildCodexTurnRequestDiagnostics(request, transport, canAppendBeforeRequest, inputJsonBytes),
 	};
 	CODEX_DEBUG && logger.debug("[codex] codex turn request diagnostics", { diagnostics: state.stats.lastTurn.request });
 }
@@ -3852,7 +3928,8 @@ interface CodexWebSocketRequestTimeouts {
 
 /** What {@link CodexWebSocketConnection.streamRequest} puts on the wire before reading a response. */
 type CodexWebSocketExchange =
-	| { send: Record<string, unknown> }
+	/** `payload` is `send` serialized once by the caller (also measured for diagnostics). */
+	| { send: Record<string, unknown>; payload: string }
 	/** Read the successor the server creates from accepted steering; nothing is sent. */
 	| { attachSteerIds: readonly string[] };
 
@@ -4162,7 +4239,7 @@ class CodexWebSocketConnection {
 					? await debugSession.openResponseLog("WebSocket 101 Switching Protocols", this.#handshakeHeaders)
 					: undefined;
 
-				const requestPayload = JSON.stringify(request);
+				const requestPayload = exchange.payload;
 				notifyCodexWebSocketOutbound(onSseEvent, request, requestPayload);
 				// Re-check liveness: the debug-session await above can outlive the socket.
 				// Preserve the abort cause: onAbort already queued a caused error, but this
@@ -4666,6 +4743,7 @@ async function openCodexSseEventStream(
 	apiKey: string,
 	sessionId: string | undefined,
 	body: RequestBody,
+	bodyJson: string,
 	state: CodexWebSocketSessionState | undefined,
 	turnState: CodexTurnStateCell,
 	responsesLite: boolean,
@@ -4715,7 +4793,6 @@ async function openCodexSseEventStream(
 			}
 		}
 	};
-	const bodyJson = JSON.stringify(body);
 	const compressedBody = compressCodexRequestBody(bodyJson, url);
 	if (compressedBody !== undefined) {
 		headers.set("content-encoding", "zstd");
