@@ -1,7 +1,6 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
 import type * as readline from "node:readline";
 import { getAuthBrokerTokenFilePath } from "@oh-my-pi/pi-ai/auth-broker/discover";
 import { getAgentDir, isRecord } from "@oh-my-pi/pi-utils";
@@ -17,6 +16,8 @@ import {
 	type ModelPreset,
 } from "../config/model-settings";
 import type { Settings } from "../config/settings";
+import { type ListingRow, listingEntryFields, listingEntryName } from "../config/sprilicred-listing";
+import { quotePosixPath } from "../ssh/utils";
 import { promptLine } from "./oauth-terminal";
 
 const DEFAULT_URL = "https://sprilicred.taila2d385.ts.net";
@@ -81,13 +82,14 @@ const MUSE_REF = `${OPENROUTER_PROVIDER}/${MUSE_OPENROUTER_ID}`;
 // The search /model runs on the OpenRouter provider (`<baseUrl>/models?search=<q>&limit=25`).
 const OPENROUTER_SEARCH = { type: "openai-models-list", param: "search", limit: 25, label: "OpenRouter" };
 // Muse Wonder's DEDICATED row in pricing.rs (connect.py MODEL_LIMITS, BUILT_IN_CAPABILITIES,
-// OPENROUTER_EFFORTS), for the entry a moved Muse reference gets when the listing can't be read.
-const MUSE_BUILT_IN = {
-	contextWindow: 1_048_576,
-	maxTokens: 128_000,
-	reasoning: true,
-	efforts: ["low", "medium", "high", "xhigh", "max"],
-	input: ["text", "image"],
+// OPENROUTER_EFFORTS) as a listing row, for the entry a moved Muse reference gets when the
+// listing can't be read.
+const MUSE_BUILT_IN: ListingRow = {
+	context_window: 1_048_576,
+	max_output_tokens: 128_000,
+	supports_reasoning: true,
+	reasoning_efforts: ["low", "medium", "high", "xhigh", "max"],
+	input_modalities: ["text", "image"],
 };
 // Providers SpriliCred no longer offers anyone: removed with every reference to them.
 const RETIRED_PROVIDERS = ["sprilicred-glm", MUSE_PROVIDER];
@@ -124,7 +126,6 @@ const CLAUDE_EFFORTS: Record<string, string[]> = {
 	"claude-sonnet-5-5": ["low", "medium", "high", "xhigh", "max"],
 	"claude-haiku-5-5": ["low", "medium", "high", "xhigh", "max"],
 };
-const CLAUDE_EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"];
 const PROVIDER_GROUPS: ProviderGroup[] = [
 	{
 		provider: "sprilicred-anthropic",
@@ -226,10 +227,6 @@ function resolvePaths(overrides?: Partial<SprilicredLoginPaths>): SprilicredLogi
 
 function endpoint(): string {
 	return (process.env.SPRILICRED_URL || DEFAULT_URL).replace(/\/+$/, "");
-}
-
-function shellQuote(value: string): string {
-	return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
 async function privateWrite(file: string, content: string): Promise<void> {
@@ -354,33 +351,17 @@ function successorRef(ref: string, byProvider: Record<string, string[]>): string
 	return `${provider}/${next}${rest.slice(id.length)}`;
 }
 
-function perMillion(value: unknown): number | undefined {
-	return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value / 1000 : undefined;
-}
-
+/**
+ * The fields the installer writes on a listed model (connect.py model_fields): the shared listing
+ * entry, with the built-in Claude ladder where the row names no efforts, plus the compat flags only
+ * the login knows (fast mode, how thinking turns off, the developer role).
+ */
 function modelFields(model: CatalogModel, family: "anthropic" | "openai"): Record<string, unknown> {
-	const fields: Record<string, unknown> = {};
-	const contextWindow = model.context_window ?? model.context_length;
-	if (typeof contextWindow === "number" && contextWindow > 0) fields.contextWindow = contextWindow;
-	if (typeof model.max_output_tokens === "number" && model.max_output_tokens > 0)
-		fields.maxTokens = model.max_output_tokens;
-	if (typeof model.supports_reasoning === "boolean") fields.reasoning = model.supports_reasoning;
-	if (family === "anthropic" && model.supports_reasoning !== false) {
-		// A listed (even empty) effort list wins over the built-in ladder: empty is a budget model.
-		const efforts = "reasoning_efforts" in model ? model.reasoning_efforts : CLAUDE_EFFORTS[model.id];
-		if (
-			Array.isArray(efforts) &&
-			efforts.length > 0 &&
-			efforts.every(effort => CLAUDE_EFFORT_LEVELS.includes(effort))
-		) {
-			fields.thinking = { mode: "anthropic-adaptive", efforts };
-		}
-	}
-	if (Array.isArray(model.input_modalities) && model.input_modalities.includes("text")) {
-		fields.input = model.input_modalities.includes("image") ? ["text", "image"] : ["text"];
-	}
-	const cost = listedCost(model.pricing);
-	if (cost) fields.cost = cost;
+	const builtIn =
+		family === "anthropic" && Object.hasOwn(CLAUDE_EFFORTS, model.id)
+			? { reasoning_efforts: CLAUDE_EFFORTS[model.id] }
+			: undefined;
+	const fields = listingEntryFields(model, family, builtIn);
 	const pricing = model.pricing;
 	if (family === "anthropic" && pricing?.fast_mode !== null && typeof pricing?.fast_mode === "object") {
 		fields.compat = { supportsFastMode: true };
@@ -396,52 +377,18 @@ function modelFields(model: CatalogModel, family: "anthropic" | "openai"): Recor
 	return fields;
 }
 
-/** A listing's price as omp's cost ($/MTok), or undefined when any part is missing. */
-function listedCost(pricing: Record<string, unknown> | undefined): Record<string, number> | undefined {
-	if (pricing?.unit !== "microcredits_per_token") return undefined;
-	const cost = {
-		input: perMillion(pricing.input),
-		output: perMillion(pricing.output),
-		cacheRead: perMillion(pricing.cache_read || 0),
-		cacheWrite: perMillion(pricing.cache_write || pricing.cache_write_5m || 0),
-	};
-	return Object.values(cost).every(value => value !== undefined) ? (cost as Record<string, number>) : undefined;
-}
-
 /**
  * The sprilicred-openrouter entry for `id` (connect.py add_omp_openrouter_entry/model_fields): from
- * its listing row, else Muse Wonder's built-in one, else just its id. Effort stays selectable only
- * with `thinking`: the listed levels omp knows, in omp's order (`none` is not one).
+ * its listing row, else Muse Wonder's built-in one, else just its id.
  */
 function openRouterEntry(listing: CatalogModel[] | null, id: string): ModelConfig {
 	const row: CatalogModel | undefined = listing?.find(model => model.id === id);
 	const builtIn = id === MUSE_OPENROUTER_ID ? MUSE_BUILT_IN : undefined;
-	const listedName = row?.display_name?.trim() && row.display_name !== id ? row.display_name : undefined;
-	const entry: ModelConfig = { id, name: `${listedName ?? (builtIn ? "Muse Wonder" : id)} via SpriliCred` };
-	const window = row?.context_window ?? row?.context_length;
-	const output = row?.max_output_tokens;
-	if (Number.isInteger(window) && Number.isInteger(output) && window! > 0 && output! > 0) {
-		entry.contextWindow = window;
-		entry.maxTokens = output;
-	} else if (builtIn) {
-		entry.contextWindow = builtIn.contextWindow;
-		entry.maxTokens = builtIn.maxTokens;
-	}
-	if (typeof row?.supports_reasoning === "boolean") entry.reasoning = row.supports_reasoning;
-	else if (builtIn) entry.reasoning = builtIn.reasoning;
-	if (entry.reasoning === true) {
-		// A listed key wins, even null; the built-in ladder only when the row does not say.
-		const listed = row && "reasoning_efforts" in row ? row.reasoning_efforts : builtIn?.efforts;
-		const efforts = THINKING_EFFORTS.filter(effort => Array.isArray(listed) && listed.includes(effort));
-		if (efforts.length > 0) entry.thinking = { mode: "effort", efforts };
-	}
-	const modalities = row?.input_modalities;
-	if (Array.isArray(modalities) && modalities.includes("text")) {
-		entry.input = modalities.includes("image") ? ["text", "image"] : ["text"];
-	} else if (builtIn) entry.input = builtIn.input;
-	const cost = listedCost(row?.pricing);
-	if (cost) entry.cost = cost;
-	return entry;
+	return {
+		id,
+		name: listingEntryName(row, id, builtIn ? "Muse Wonder" : id),
+		...listingEntryFields(row, "openrouter", builtIn),
+	};
 }
 
 /** A name an older login or installer wrote (the " via Sprilicred" spelling) becomes `generated`; any other stays. */
@@ -513,7 +460,7 @@ async function writeModels(
 
 	const original = (existing.providers ?? {}) as Record<string, any>;
 	const providers = { ...original };
-	const tokenCommand = `!cat ${shellQuote(paths.tokenPath)}`;
+	const tokenCommand = `!cat ${quotePosixPath(paths.tokenPath)}`;
 	const statePath = path.join(paths.home, MODEL_STATE);
 	const state = (await readJson(statePath, {})) as ModelState;
 	const previousOpenai = new Map(
@@ -571,7 +518,7 @@ async function writeModels(
 					}
 				}
 			}
-			const defaultName = `${catalogModel.display_name || catalogModel.id} via SpriliCred`;
+			const defaultName = listingEntryName(catalogModel, catalogModel.id);
 			const entry = previousModel
 				? {
 						...previousModel,
