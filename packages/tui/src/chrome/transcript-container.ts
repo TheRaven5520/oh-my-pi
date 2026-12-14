@@ -3,7 +3,7 @@ import * as logger from "@oh-my-pi/pi-utils/logger";
 import { formatDuration } from "@oh-my-pi/pi-utils";
 import { chatTranscriptDisplayPreferences } from "../chat/display-preferences";
 import { formatClockTime, isSameClockDay } from "../render/clock";
-import { theme } from "../theme/theme";
+import { getThemeEpoch, theme } from "../theme/theme";
 import { visibleWidth } from "../utils";
 import { popLoopPhase, pushLoopPhase } from "@oh-my-pi/pi-utils";
 import { col } from "../native/describe";
@@ -123,6 +123,21 @@ interface TranscriptEntry {
 	 * state for emitted-row slicing but never emits another mid-stream row.
 	 */
 	stableFrozen: boolean;
+	/**
+	 * A private copy of the leading rows of the last render verified at
+	 * {@link verifiedWidth}, equal row for row to that width's
+	 * `renderedStableByWidth` snapshot. Rows a later render shares with it
+	 * need no second comparison against the stable rows.
+	 */
+	verifiedRender: readonly string[] | undefined;
+	verifiedWidth: number;
+	/** The raw component render {@link trimmed} was cut from; live entries only. */
+	trimSource: readonly string[] | undefined;
+	trimmed: readonly string[];
+	/** The full render {@link liveRows} was sliced from, and the emitted row count it dropped. */
+	liveSource: readonly string[] | undefined;
+	liveEmitted: number;
+	liveRows: readonly string[];
 }
 
 type RetirementPolicy = "pressure" | "flush";
@@ -169,6 +184,27 @@ function blockMode(component: Component): TranscriptBlockMode {
 		: "mutable";
 }
 
+/** A fresh ledger entry for `component`: the add and resync paths must agree on every field. */
+function createEntry(component: Component): TranscriptEntry {
+	return {
+		component,
+		state: "active",
+		mode: blockMode(component),
+		stableRows: EMPTY_STABLE_ROWS,
+		renderedStableByWidth: new Map(),
+		stableRowCountByWidth: new Map(),
+		emitted: 0,
+		stableFrozen: false,
+		verifiedRender: undefined,
+		verifiedWidth: 0,
+		trimSource: undefined,
+		trimmed: EMPTY_ROWS,
+		liveSource: undefined,
+		liveEmitted: 0,
+		liveRows: EMPTY_ROWS,
+	};
+}
+
 function isPlainBlank(line: string): boolean {
 	return !/\S/.test(line);
 }
@@ -178,18 +214,38 @@ function separatorRows(previous: Component | undefined, next: Component): number
 	return previous === undefined || (isToolActivityComponent(previous) && isToolActivityComponent(next)) ? 0 : 1;
 }
 
-/** `rows` with a dim `label` written into row `index`, or `rows` itself when there is no such row or no room. */
+/**
+ * The last label written into each full block render, so an unchanged block
+ * keeps one stamped array across frames instead of a fresh copy per frame.
+ * Keyed weakly by the input rows: a block's next render is a new array, and
+ * an unchanged reference is unchanged bytes (the component render contract).
+ */
+const labelledRows = new WeakMap<readonly string[], { key: string; rows: readonly string[] }>();
+
+/**
+ * `rows` with a dim `label` written into row `index`, or `rows` itself when
+ * there is no such row or no room. `memoize` only for full component renders:
+ * stable-prefix renders carry no immutability contract.
+ */
 function withLabel(
 	rows: readonly string[],
 	index: number | undefined,
 	width: number,
 	label: string,
+	memoize: boolean,
 ): readonly string[] {
 	if (index === undefined || index >= rows.length) return rows;
+	const key = memoize ? `${index}\0${width}\0${getThemeEpoch()}\0${label}` : "";
+	const memo = memoize ? labelledRows.get(rows) : undefined;
+	if (memo?.key === key) return memo.rows;
 	const stamped = stampRow(rows[index]!, width, theme.fg("dim", label), visibleWidth(label));
-	if (stamped === undefined) return rows;
-	const next = rows.slice();
-	next[index] = stamped;
+	let next: readonly string[] = rows;
+	if (stamped !== undefined) {
+		const copy = rows.slice();
+		copy[index] = stamped;
+		next = copy;
+	}
+	if (memoize) labelledRows.set(rows, { key, rows: next });
 	return next;
 }
 
@@ -198,10 +254,10 @@ function formatRunning(ms: number): string {
 	return ms < 60_000 ? `${Math.max(0, Math.floor(ms / 1000))}s` : formatDuration(ms - (ms % 1000));
 }
 
-/** Whether `prefix` matches `rows` byte-for-byte from the top. */
-export function isRowPrefix(prefix: readonly string[], rows: readonly string[]): boolean {
+/** Whether `prefix` matches `rows` byte-for-byte from the top; rows before `from` are taken as already matched. */
+export function isRowPrefix(prefix: readonly string[], rows: readonly string[], from = 0): boolean {
 	if (prefix.length > rows.length) return false;
-	for (let index = 0; index < prefix.length; index++) {
+	for (let index = from; index < prefix.length; index++) {
 		if (prefix[index] !== rows[index]) return false;
 	}
 	return true;
@@ -270,6 +326,21 @@ export class TranscriptContainer extends Container {
 	 */
 	#frameRows = new Map<TranscriptEntry, readonly string[]>();
 	#frameRowsWidth = 0;
+	/**
+	 * Whether the open frame already settled the live tail: no block may
+	 * mutate inside a frame, so every later settle in it would recompute the
+	 * same states.
+	 */
+	#frameSettled = false;
+	/** The open frame's live-entry list, valid while its ledger, start and length hold. */
+	#frameLive:
+		| {
+				entries: TranscriptEntry[];
+				start: number;
+				length: number;
+				live: Array<{ entry: TranscriptEntry; index: number }>;
+		  }
+		| undefined;
 	/** The `children` array `#entries` last mirrored; see {@link #syncEntries}. */
 	#syncedChildren: Component[] | undefined;
 	/** Forces the next {@link #syncEntries} to compare every entry, not just the live tail. */
@@ -283,25 +354,19 @@ export class TranscriptContainer extends Container {
 		const time = blockTimes.get(component);
 		if (time !== undefined) time.endGuard = undefined;
 		super.addChild(component);
-		this.#entries.push({
-			component,
-			state: "active",
-			mode: blockMode(component),
-			stableRows: EMPTY_STABLE_ROWS,
-			renderedStableByWidth: new Map(),
-			stableRowCountByWidth: new Map(),
-			emitted: 0,
-			stableFrozen: false,
-		});
+		this.#entries.push(createEntry(component));
 		// Callers may splice a just-added block into place (insert after an
 		// anchor); re-check the whole list once instead of trusting positions.
 		this.#entriesUnverified = true;
+		this.#frameSettled = false;
 	}
 
 	override removeChild(component: Component): void {
-		if (this.children.indexOf(component) < 0 || !this.canRemoveBlock(component)) return;
+		this.#syncEntries();
+		const index = this.#liveIndexOf(component);
+		if (index < 0 || !this.#isRemovable(index)) return;
 		super.removeChild(component);
-		this.#entries = this.#entries.filter(candidate => candidate.component !== component);
+		this.#entries.splice(index, 1);
 		this.#frontier = Math.min(this.#frontier, this.#entries.length);
 		this.#childStartRows.delete(component);
 	}
@@ -318,6 +383,11 @@ export class TranscriptContainer extends Container {
 		this.#lastViewportSpans = [];
 	}
 
+	/**
+	 * Each block applies the state itself and invalidates exactly what it
+	 * changed (tool cards, notices, advisor cards), so there is no tree-wide
+	 * invalidate here: that rebuilt every block of the session for one toggle.
+	 */
 	setToolDisplayState(state: ToolDisplayState): void {
 		if (this.#toolDisplayState === state) return;
 		this.#toolDisplayState = state;
@@ -334,7 +404,6 @@ export class TranscriptContainer extends Container {
 			this.#settleFinalized();
 			break;
 		}
-		this.invalidate();
 	}
 
 	/**
@@ -390,26 +459,30 @@ export class TranscriptContainer extends Container {
 		}
 		if (!chatTranscriptDisplayPreferences.showTimestamps || rows.length === 0) return rows;
 		time.base ??= formatClockTime(time.at, { withDate: !isSameClockDay(time.at, Date.now()) });
+		// Only the block's full render is memoized; see `withLabel`.
+		const memoize = rows === full;
 		if (entry.mode === "mutable") {
 			// Mutable blocks commit only once settled, so their label may change freely.
 			let label = time.base;
 			if (time.end !== undefined) label += ` · ${formatDuration(time.end - time.at)}`;
 			else if (time.running && !isFinalized(entry.component)) label += ` · ${formatRunning(Date.now() - time.at)}`;
-			return withLabel(rows, findLabelRow(rows, width, visibleWidth(label), STAMP_ROW_CANDIDATES), width, label);
+			const index = findLabelRow(rows, width, visibleWidth(label), STAMP_ROW_CANDIDATES);
+			return withLabel(rows, index, width, label, memoize);
 		}
 		// Append-only rows never change once published. The start label's row
 		// depends only on the rows above it, so a published prefix stamps exactly
 		// as the full render; the duration waits for a never-published last row.
 		const start = findLabelRow(rows, width, visibleWidth(time.base), STAMP_ROW_CANDIDATES);
 		const durationRow = this.#durationRow(entry, time, width, full);
-		if (durationRow === undefined) return withLabel(rows, start, width, time.base);
+		if (durationRow === undefined) return withLabel(rows, start, width, time.base, memoize);
 		const duration = formatDuration(time.end! - time.at);
 		if (durationRow === start) {
 			const combined = `${time.base} · ${duration}`;
 			const fits = hasLabelRoom(rows[start]!, width, visibleWidth(combined));
-			return withLabel(rows, start, width, fits ? combined : time.base);
+			return withLabel(rows, start, width, fits ? combined : time.base, memoize);
 		}
-		return withLabel(withLabel(rows, start, width, time.base), durationRow, width, duration);
+		const started = withLabel(rows, start, width, time.base, memoize);
+		return withLabel(started, durationRow, width, duration, memoize);
 	}
 
 	/**
@@ -436,9 +509,26 @@ export class TranscriptContainer extends Container {
 		return last >= guardRows ? last : undefined;
 	}
 
-	/** A child's trimmed render with its time labels; every render path uses this. */
+	/**
+	 * A child's trimmed render with its time labels; every render path uses
+	 * this. A live block that returns the same render array keeps the same
+	 * trimmed (and stamped) array, so unchanged blocks cost no copy per frame
+	 * (relying on the component render contract: an unchanged reference is
+	 * unchanged rows). Committed blocks render only for replays and browsing
+	 * and are not memoized, so the ledger never pins a second copy of history.
+	 */
 	#renderBlock(entry: TranscriptEntry, width: number): readonly string[] {
-		const rows = trimBlankEdges(entry.component.render(width));
+		const raw = entry.component.render(width);
+		let rows: readonly string[];
+		if (entry.state === "committed") {
+			rows = trimBlankEdges(raw);
+		} else {
+			if (entry.trimSource !== raw) {
+				entry.trimSource = raw;
+				entry.trimmed = trimBlankEdges(raw);
+			}
+			rows = entry.trimmed;
+		}
 		return this.#stampRows(entry, rows, width, rows);
 	}
 
@@ -464,6 +554,7 @@ export class TranscriptContainer extends Container {
 			entry.renderedStableByWidth = new Map();
 			entry.stableRowCountByWidth = new Map();
 			entry.stableFrozen = false;
+			entry.verifiedRender = undefined;
 			// The display reset clears every published row, so a finished block's
 			// duration may take its last row again.
 			const time = blockTimes.get(entry.component);
@@ -477,8 +568,23 @@ export class TranscriptContainer extends Container {
 	/** Whether a transient block may be discarded without leaving tape history. */
 	canRemoveBlock(component: Component): boolean {
 		this.#syncEntries();
-		const index = this.#entries.findIndex(entry => entry.component === component);
-		if (index < 0) return false;
+		const index = this.#liveIndexOf(component);
+		return index >= 0 && this.#isRemovable(index);
+	}
+
+	/**
+	 * `component`'s entry index, searched from the newest block down to the
+	 * frontier: callers ask about recent blocks, and every entry before the
+	 * frontier is committed history that is never removable anyway.
+	 */
+	#liveIndexOf(component: Component): number {
+		for (let index = this.#entries.length - 1; index >= this.#frontier; index--) {
+			if (this.#entries[index]!.component === component) return index;
+		}
+		return -1;
+	}
+
+	#isRemovable(index: number): boolean {
 		const entry = this.#entries[index]!;
 		if (entry.state === "committed" || entry.emitted > 0) return false;
 		if (this.#offered?.kind === "commit" && index < this.#offered.end) return false;
@@ -553,6 +659,8 @@ export class TranscriptContainer extends Container {
 	beginFrame(frame: AnimationFrame): void {
 		this.#lastFrame = frame;
 		this.#frameRows.clear();
+		this.#frameSettled = false;
+		this.#frameLive = undefined;
 		this.#openFrame = frame;
 	}
 
@@ -580,11 +688,21 @@ export class TranscriptContainer extends Container {
 		return total;
 	}
 
-	/** One live block's un-emitted rows at `width`, rendered against its full-height allocation. */
+	/**
+	 * One live block's un-emitted rows at `width`, rendered against its
+	 * full-height allocation. The slice is kept per entry while its render and
+	 * emitted count hold, so a streaming head is not copied on every call.
+	 */
 	#liveBlockRows(entry: TranscriptEntry, index: number, width: number): readonly string[] {
 		const rows = this.#measuredRows(entry, width);
 		const emitted = this.#projectedEmittedRowCount(entry, index, width);
-		return emitted === 0 ? rows : rows.slice(emitted);
+		if (emitted === 0) return rows;
+		if (entry.liveSource !== rows || entry.liveEmitted !== emitted) {
+			entry.liveSource = rows;
+			entry.liveEmitted = emitted;
+			entry.liveRows = rows.slice(emitted);
+		}
+		return entry.liveRows;
 	}
 
 	/**
@@ -609,6 +727,8 @@ export class TranscriptContainer extends Container {
 	#closeFrame(): void {
 		this.#openFrame = undefined;
 		this.#frameRows.clear();
+		this.#frameSettled = false;
+		this.#frameLive = undefined;
 	}
 
 	/** Block spans of the last `renderViewport` or `renderWindow` output, in output coordinates. */
@@ -895,9 +1015,14 @@ export class TranscriptContainer extends Container {
 			const candidate = shown[index]!;
 			const allocated = allocation[index]!;
 			this.#setAllocation(candidate.entry.component, allocated, frame);
-			const rendered = this.#renderEntry(candidate.entry, width).slice(
-				this.#projectedEmittedRowCount(candidate.entry, candidate.index, width),
-			);
+			// The measured rows already are this block's render whenever the
+			// allocation holds all of them: a block adapts only rows it cannot fit.
+			const rendered =
+				allocated >= blocks[index]!.length
+					? blocks[index]!
+					: this.#renderEntry(candidate.entry, width).slice(
+							this.#projectedEmittedRowCount(candidate.entry, candidate.index, width),
+						);
 			const visible = rendered.length <= allocated ? rendered : rendered.slice(rendered.length - allocated);
 			if (separated && visible.length > 0 && separatorRows(previous, candidate.entry.component)) {
 				output.push("");
@@ -1215,14 +1340,36 @@ export class TranscriptContainer extends Container {
 			appendOnly.renderTranscriptStableRows(published.length, width),
 			width,
 		);
-		if (!isRowPrefix(stableRendered, rendered)) {
+		const priorRender = entry.renderedStableByWidth.get(width);
+		// `verifiedRender` holds the leading rows of the last verified render,
+		// equal to `priorRender` row for row. While `priorRender` still prefixes
+		// the stable rows, every leading row the current render shares with it
+		// is already proven equal to its stable row, so only the rows past them
+		// are byte-compared against the stable rows. Unchanged rows are the same
+		// strings frame to frame, so the shared run costs reference compares and
+		// a long streaming head is not byte-compared in full on every frame.
+		const previous = entry.verifiedWidth === width ? entry.verifiedRender : undefined;
+		const priorExtends =
+			priorRender !== undefined && previous !== undefined && isRowPrefix(priorRender, stableRendered);
+		let proven = 0;
+		if (priorExtends) {
+			const limit = Math.min(priorRender.length, rendered.length);
+			while (proven < limit && rendered[proven] === previous[proven]) proven++;
+		}
+		if (!isRowPrefix(stableRendered, rendered, proven)) {
 			return this.#freezeStableRows(entry, rendered, "stable rows no longer render as a prefix of the block");
 		}
-		const priorRender = entry.renderedStableByWidth.get(width);
-		if (priorRender && !isRowPrefix(priorRender, stableRendered)) {
+		if (priorRender && !priorExtends && !isRowPrefix(priorRender, stableRendered)) {
 			return this.#freezeStableRows(entry, rendered, "stable rows changed within a width epoch");
 		}
 		entry.stableRows = published;
+		// A private copy, like `renderedStableByWidth`: a renderer reusing its
+		// buffer cannot change the rows the next proof relies on. When every
+		// stable row was proven the old copy already holds them.
+		if (previous === undefined || proven < stableRendered.length) {
+			entry.verifiedRender = rendered.slice(0, stableRendered.length);
+			entry.verifiedWidth = width;
+		}
 		// The prefix check above proves equal-length rows are byte-identical.
 		// Reuse our snapshot then; copy new rows so mutable renderer buffers
 		// cannot change the bytes checked on the next frame.
@@ -1451,6 +1598,11 @@ export class TranscriptContainer extends Container {
 		entry.stableRows = EMPTY_STABLE_ROWS;
 		entry.renderedStableByWidth = new Map();
 		entry.stableRowCountByWidth = new Map();
+		entry.verifiedRender = undefined;
+		entry.trimSource = undefined;
+		entry.trimmed = EMPTY_ROWS;
+		entry.liveSource = undefined;
+		entry.liveRows = EMPTY_ROWS;
 	}
 
 	#startReplay(): void {
@@ -1568,6 +1720,10 @@ export class TranscriptContainer extends Container {
 	}
 
 	#settleFinalized(): void {
+		if (this.#openFrame !== undefined) {
+			if (this.#frameSettled) return;
+			this.#frameSettled = true;
+		}
 		for (let index = this.#frontier; index < this.#entries.length; index++) {
 			const entry = this.#entries[index]!;
 			// A completed message may acquire a read-result image or an async
@@ -1578,8 +1734,12 @@ export class TranscriptContainer extends Container {
 
 	#liveEntries(): Array<{ entry: TranscriptEntry; index: number }> {
 		const start = this.#offered?.kind === "commit" ? this.#offered.end : this.#frontier;
+		const entries = this.#entries;
+		const cached = this.#frameLive;
+		if (cached?.entries === entries && cached.start === start && cached.length === entries.length) return cached.live;
 		const live: Array<{ entry: TranscriptEntry; index: number }> = [];
-		for (let index = start; index < this.#entries.length; index++) live.push({ entry: this.#entries[index]!, index });
+		for (let index = start; index < entries.length; index++) live.push({ entry: entries[index]!, index });
+		if (this.#openFrame !== undefined) this.#frameLive = { entries, start, length: entries.length, live };
 		return live;
 	}
 
@@ -1606,22 +1766,11 @@ export class TranscriptContainer extends Container {
 			return;
 		}
 		this.#entriesUnverified = false;
+		this.#frameSettled = false;
 		this.#syncedChildren = children;
 		if (this.#entriesMatch(children, 0)) return;
 		const existing = new Map(this.#entries.map(entry => [entry.component, entry]));
-		this.#entries = this.children.map(
-			component =>
-				existing.get(component) ?? {
-					component,
-					state: "active",
-					mode: blockMode(component),
-					stableRows: EMPTY_STABLE_ROWS,
-					renderedStableByWidth: new Map(),
-					stableRowCountByWidth: new Map(),
-					emitted: 0,
-					stableFrozen: false,
-				},
-		);
+		this.#entries = this.children.map(component => existing.get(component) ?? createEntry(component));
 		this.#frontier = this.#entries.findIndex(entry => entry.state !== "committed");
 		if (this.#frontier < 0) this.#frontier = this.#entries.length;
 	}
