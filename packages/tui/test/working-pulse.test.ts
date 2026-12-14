@@ -13,12 +13,15 @@ describe("WorkingPulseComponent", () => {
 		vi.useRealTimers();
 	});
 
-	it("draws the running intent in the theme's working color with the elapsed time after it, and no dot separator", () => {
+	it("draws a blank row then the running intent in the working color with the elapsed time after it, and no dot separator", () => {
 		const pulse = new WorkingPulseComponent({ requestRender: vi.fn() } as unknown as TUI, "Reading model settings");
 		try {
-			const raw = pulse.render(80).join("\n");
+			const rows = pulse.render(80);
+			// The transcript's block gap, as above the Thinking pulse.
+			expect(rows[0]).toBe("");
+			const raw = rows.join("\n");
 			const plain = Bun.stripANSI(raw);
-			expect(plain).toMatch(/^[✻✼❉❊✺✹✸✶] Reading model settings {2}1s\s*$/);
+			expect(plain).toMatch(/^\n[✻✼❉❊✺✹✸✶] Reading model settings {2}1s\s*$/);
 			expect(plain).not.toContain("·");
 			// The starburst and intent carry `workingText`, the same color the theme resolves.
 			expect(raw).toContain(theme.fg("workingText", `${THINKING_DOTS_FRAMES[0]} Reading model settings`));
@@ -31,7 +34,7 @@ describe("WorkingPulseComponent", () => {
 		vi.useFakeTimers();
 		const requestRender = vi.fn();
 		const pulse = new WorkingPulseComponent({ requestRender } as unknown as TUI, "Working");
-		const glyph = () => Bun.stripANSI(pulse.render(80)[0] ?? "").at(0);
+		const glyph = () => Bun.stripANSI(pulse.render(80).at(-1) ?? "").at(0);
 
 		expect(glyph()).toBe(THINKING_DOTS_FRAMES[0]);
 		vi.advanceTimersByTime(pulseFrameDelay(0));

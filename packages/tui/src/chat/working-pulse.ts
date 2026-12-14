@@ -22,6 +22,7 @@ export class WorkingPulseComponent extends Text {
 	#frame = 0;
 	#timer: NodeJS.Timeout | undefined;
 	#native: { label: string; node: NativeNode } | undefined;
+	#rows: { line: readonly string[]; rows: readonly string[] } | undefined;
 
 	constructor(ui: TUI, label: string, startedAt = Date.now()) {
 		super("", 0, 0);
@@ -42,6 +43,17 @@ export class WorkingPulseComponent extends Text {
 	dispose(): void {
 		clearTimeout(this.#timer);
 		this.#timer = undefined;
+	}
+
+	/**
+	 * The pulse sits under the transcript rather than inside it, so it draws the
+	 * blank row the transcript puts between blocks itself, the gap above the
+	 * Thinking pulse.
+	 */
+	override render(width: number): readonly string[] {
+		const line = super.render(width);
+		if (this.#rows?.line !== line) this.#rows = { line, rows: ["", ...line] };
+		return this.#rows.rows;
 	}
 
 	/** The terminal clocks the starburst and elapsed counter itself. */
