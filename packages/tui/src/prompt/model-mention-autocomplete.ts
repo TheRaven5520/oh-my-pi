@@ -1,6 +1,7 @@
 import type { Model } from "@oh-my-pi/pi-ai";
 import type { AutocompleteItem } from "../index";
 import type { ModelBrowserRegistry, ModelBrowserSource } from "../overlays/model-browser";
+import { replaceTokenBeforeCursor } from "./autocomplete-apply";
 import { modelMentionDisplayName } from "./model-mention-syntax";
 import type {
 	buildSearchAffinity as BuildSearchAffinity,
@@ -68,14 +69,7 @@ export function applyModelMentionCompletion(
 	const liveMatch = textBeforeCursor.match(MODEL_MENTION_CONTEXT_RE);
 	const livePrefix = liveMatch?.[1] ?? prefix;
 	const prefixStart = liveMatch ? textBeforeCursor.length - livePrefix.length : Math.max(0, cursorCol - prefix.length);
-	const replacement = `^${item.value} `;
-	const newLines = [...lines];
-	newLines[cursorLine] = currentLine.slice(0, prefixStart) + replacement + currentLine.slice(cursorCol);
-	return {
-		lines: newLines,
-		cursorLine,
-		cursorCol: prefixStart + replacement.length,
-	};
+	return replaceTokenBeforeCursor(lines, cursorLine, cursorCol, prefixStart, `^${item.value} `);
 }
 
 /**

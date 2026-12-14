@@ -8,6 +8,7 @@
  */
 import { subsequenceMatch, subsequenceScore } from "../autocomplete";
 import type { AutocompleteItem } from "../index";
+import { replaceTokenBeforeCursor } from "./autocomplete-apply";
 /** Lazy runtime capabilities supplied by the internal URL host. */
 export interface InternalUrlCompletionHost {
 	completionSchemes(): string[];
@@ -141,15 +142,5 @@ export function applyInternalUrlCompletion(
 	item: AutocompleteItem,
 	prefix: string,
 ): { lines: string[]; cursorLine: number; cursorCol: number } {
-	const currentLine = lines[cursorLine] || "";
-	const beforePrefix = currentLine.slice(0, cursorCol - prefix.length);
-	const afterCursor = currentLine.slice(cursorCol);
-	const insert = `${item.value} `;
-	const newLines = [...lines];
-	newLines[cursorLine] = beforePrefix + insert + afterCursor;
-	return {
-		lines: newLines,
-		cursorLine,
-		cursorCol: beforePrefix.length + insert.length,
-	};
+	return replaceTokenBeforeCursor(lines, cursorLine, cursorCol, cursorCol - prefix.length, `${item.value} `);
 }

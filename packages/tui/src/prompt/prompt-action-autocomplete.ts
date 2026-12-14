@@ -7,6 +7,7 @@ import {
 	type SlashCommand,
 } from "../index";
 import { formatKeyHints, type KeybindingsManager } from "../app-keybindings";
+import { replaceTokenBeforeCursor } from "./autocomplete-apply";
 import { applyEmojiCompletion, getEmojiSuggestions, isEmojiPrefix, tryEmojiInlineReplace } from "./emoji-autocomplete";
 import { getGithubRefContext, getGithubRefSuggestions } from "./github-ref-autocomplete";
 import {
@@ -243,15 +244,8 @@ export class PromptActionAutocompleteProvider implements AutocompleteProvider {
 					onApplied: () => item.execute(prefix),
 				};
 			}
-			const currentLine = lines[cursorLine] || "";
-			const beforePrefix = currentLine.slice(0, cursorCol - prefix.length);
-			const afterCursor = currentLine.slice(cursorCol);
-			const newLines = [...lines];
-			newLines[cursorLine] = beforePrefix + afterCursor;
 			return {
-				lines: newLines,
-				cursorLine,
-				cursorCol: beforePrefix.length,
+				...replaceTokenBeforeCursor(lines, cursorLine, cursorCol, cursorCol - prefix.length, ""),
 				onApplied: () => item.execute(prefix),
 			};
 		}

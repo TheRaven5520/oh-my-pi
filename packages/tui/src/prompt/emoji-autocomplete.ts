@@ -1,4 +1,5 @@
 import type { AutocompleteItem } from "../index";
+import { replaceTokenBeforeCursor } from "./autocomplete-apply";
 import buckets from "./data/emojis.json" with { type: "json" };
 
 // Bucket layout: `{ "<first-char>": [["<name>", "<emoji>"], ...] }`, with each
@@ -169,16 +170,7 @@ export function applyEmojiCompletion(
 	item: AutocompleteItem,
 	prefix: string,
 ): { lines: string[]; cursorLine: number; cursorCol: number } {
-	const currentLine = lines[cursorLine] ?? "";
-	const before = currentLine.slice(0, cursorCol - prefix.length);
-	const after = currentLine.slice(cursorCol);
-	const newLines = [...lines];
-	newLines[cursorLine] = before + item.value + after;
-	return {
-		lines: newLines,
-		cursorLine,
-		cursorCol: before.length + item.value.length,
-	};
+	return replaceTokenBeforeCursor(lines, cursorLine, cursorCol, cursorCol - prefix.length, item.value);
 }
 
 function tryShortcodeInlineReplace(textBeforeCursor: string): { replaceLen: number; insert: string } | null {

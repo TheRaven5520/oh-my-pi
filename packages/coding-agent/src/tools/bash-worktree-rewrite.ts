@@ -1,10 +1,11 @@
+import { shellQuote } from "@oh-my-pi/pi-utils";
 import { extractFlatShellCommandSegments, tokenizeShellSegments } from "./shell-tokenize";
 
 const SHELL_EXPANSION = /[$`~*?[\]{}<>]/;
 const BARE_SAFE = /^[A-Za-z0-9_./:@%+=,-]+$/;
 
-function shellQuote(value: string): string {
-	return BARE_SAFE.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`;
+function shellQuoteIfNeeded(value: string): string {
+	return BARE_SAFE.test(value) ? value : shellQuote(value);
 }
 
 function rewriteSegment(text: string, ompCmd: readonly string[]): string | undefined {
@@ -63,7 +64,7 @@ function rewriteSegment(text: string, ompCmd: readonly string[]): string | undef
 	if (detach) argv.push("--detach");
 	if (quiet) argv.push("-q");
 	argv.push("--", ...positionals);
-	return argv.map(shellQuote).join(" ");
+	return argv.map(shellQuoteIfNeeded).join(" ");
 }
 
 /**
