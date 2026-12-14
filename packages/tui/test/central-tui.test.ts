@@ -234,6 +234,90 @@ describe("Central workspace scrolling", () => {
 			ui.stop();
 		}
 	});
+	it("rebuilds the transcript when a reload changes earlier messages", async () => {
+		const terminal = new VirtualTerminal(100, 30);
+		const scheduler = new VirtualRenderScheduler();
+		const entry = (id: string, content: string, at: number): TranscriptEntryLike => ({
+			type: "message",
+			id,
+			parentId: null,
+			timestamp: new Date(at).toISOString(),
+			message: { role: "user", content, timestamp: at },
+		});
+		// Compaction rewrites the head of the chat under the same message ids.
+		let entries = [entry("central-0", "Before compaction", 1), entry("central-1", "Kept message", 2)];
+		let revision = "2:2";
+		const scheduledRefreshes: Array<() => void> = [];
+		const originalSetTimeout = globalThis.setTimeout;
+		const host: CentralTuiHost = {
+			refresh: async () => ({
+				chats: [
+					{
+						id: "local/chat",
+						sessionId: "session",
+						pid: 1,
+						name: "Home chat",
+						cwd: "/tmp",
+						busy: false,
+						transcriptRevision: revision,
+						requests: [{ id: "question", createdAt: 1, kind: "editor", title: "Answer this" }],
+					},
+				],
+				errors: [],
+			}),
+			transcript: async () => entries,
+			answer: async () => {},
+			open: async () => {},
+		};
+		const ui = new TUI(terminal, false, { renderScheduler: scheduler });
+		const component = new CentralComponent(ui, host);
+		const overlay = ui.showOverlay(component, {
+			anchor: "top-left",
+			width: "100%",
+			maxHeight: "100%",
+			margin: 0,
+			fullscreen: true,
+		});
+		ui.setFocus(component);
+		globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>) => {
+			const [callback, delay] = args;
+			if (delay === 1000 && typeof callback === "function") {
+				scheduledRefreshes.push(() => callback());
+				return 0 as unknown as NodeJS.Timeout;
+			}
+			return originalSetTimeout(...args);
+		}) as typeof globalThis.setTimeout;
+		const viewport = () =>
+			terminal
+				.getViewport()
+				.map(row => Bun.stripANSI(row).trimEnd())
+				.join("\n");
+		try {
+			void component.run();
+			ui.start();
+			await scheduler.settle(terminal);
+			expect(viewport()).toContain("Before compaction");
+			entries = [
+				entry("central-0", "Compaction summary", 3),
+				entry("central-1", "Kept message", 2),
+				entry("central-2", "New message", 4),
+			];
+			revision = "3:4";
+			scheduledRefreshes.shift()!();
+			await Promise.resolve();
+			await Promise.resolve();
+			await scheduler.settle(terminal);
+			const after = viewport();
+			expect(after).toContain("Compaction summary");
+			expect(after).toContain("New message");
+			expect(after).not.toContain("Before compaction");
+		} finally {
+			globalThis.setTimeout = originalSetTimeout;
+			component.dispose();
+			overlay.hide();
+			ui.stop();
+		}
+	});
 	it("skips the manually selected chat rather than the queue head", async () => {
 		const terminal = new VirtualTerminal(100, 24);
 		const scheduler = new VirtualRenderScheduler();
@@ -1295,7 +1379,6 @@ describe("Central selected-chat workspace", () => {
 			rig.component.dispose();
 		}
 	});
-
 });
 
 describe("Central restart onto a new build", () => {

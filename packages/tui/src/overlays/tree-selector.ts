@@ -64,7 +64,7 @@ import { actionHint, hintsRow, overlayCard } from "../native/overlay";
 import { CLOSE_ACTION, type PickerEvent, picker, pickerAction, pickerEvent, pickerQuery } from "../native/picker";
 import { plainText } from "../native/spans";
 import type { OutlineTarget } from "../chat/transcript-outline";
-import { collectBlocks, targetCopy, turnPreview } from "./copy-selector";
+import { collectBlocks, targetCopy, turnPreview } from "../chat/transcript-copy";
 
 /** Filter mode for tree display */
 type FilterMode = TreeFilterMode;

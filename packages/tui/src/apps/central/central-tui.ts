@@ -14,6 +14,7 @@ import { HookEditorComponent } from "../../overlays/hook-editor";
 import { HookSelectorComponent } from "../../overlays/hook-selector";
 import { wrapTextWithAnsi } from "../../render/render-utils";
 import { ChatTranscriptBuilder } from "../../chat/chat-transcript-builder";
+import type { TranscriptEntryLike } from "../../chat/transcript-entry";
 import { routeSgrMouseInput, type SgrMouseEvent } from "../../mouse";
 import { ProcessTerminal } from "../../terminal";
 import { getEditorTheme, getThemeEpoch, theme } from "../../theme/theme";
@@ -189,6 +190,8 @@ export class CentralComponent implements Component {
 	#transcriptChatId: string | undefined;
 	#transcriptRevision: string | undefined;
 	#transcriptBuilder: ChatTranscriptBuilder | undefined;
+	/** Entries `#transcriptBuilder` rendered, so a reload whose prefix is unchanged only appends. */
+	#transcriptEntries: TranscriptEntryLike[] = [];
 	#transcriptLoadGeneration = 0;
 	#transcriptLoadingChatId: string | undefined;
 	#transcriptLoadingRevision: string | undefined;
@@ -686,14 +689,27 @@ export class CentralComponent implements Component {
 				});
 				this.#focusRows = undefined;
 			} else {
-				const builder = new ChatTranscriptBuilder({
-					ui: this.ui,
-					cwd,
-					requestRender: () => this.ui.requestRender(),
-				});
-				builder.rebuild(entries);
-				this.#transcriptBuilder?.dispose();
-				this.#transcriptBuilder = builder;
+				const previous = this.#transcriptEntries;
+				const builder = this.#transcriptBuilder;
+				if (
+					builder &&
+					this.#transcriptChatId === chatId &&
+					previous.length <= entries.length &&
+					previous.every((entry, index) => Bun.deepEquals(entry, entries[index]))
+				) {
+					builder.append(entries.slice(previous.length));
+				} else {
+					const next = new ChatTranscriptBuilder({
+						ui: this.ui,
+						cwd,
+						requestRender: () => this.ui.requestRender(),
+					});
+					next.rebuild(entries);
+					builder?.dispose();
+					this.#transcriptBuilder = next;
+				}
+				// A copy: a host may hand back the array it keeps appending to.
+				this.#transcriptEntries = entries.slice();
 			}
 			this.#transcriptChatId = chatId;
 			this.#transcriptRevision = revision;

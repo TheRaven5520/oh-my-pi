@@ -1,5 +1,3 @@
-import type { ToolDisplayState } from "../chrome/tool-activity";
-import { chatTranscriptDisplayPreferences } from "../chat/display-preferences";
 /**
  * Fullscreen `/copy` picker over the transcript itself.
  *
@@ -16,13 +14,9 @@ import { chatTranscriptDisplayPreferences } from "../chat/display-preferences";
  * A URL that wrapped across terminal rows therefore needs neither a careful
  * mouse selection nor cmd-click.
  */
-import type { AgentTool } from "@oh-my-pi/pi-agent-core";
 import type { TspPickerColumn, TspPickerItem, TspPickerProps, TspText } from "@oh-my-pi/pi-wire";
-import { type Component, matchesKey, routeSgrMouseInput, type TUI, truncateToWidth, visibleWidth } from "../index";
-import type { MessageRenderer } from "../chat/extension-types";
+import { type Component, matchesKey, routeSgrMouseInput, truncateToWidth, visibleWidth } from "../index";
 import {
-	recentTranscriptEntries,
-	type SessionMessageEntryLike as SessionMessageEntry,
 	type TranscriptEntryLike as TranscriptEntry,
 	textContent,
 	transcriptEntryMessage,
@@ -30,20 +24,16 @@ import {
 	userTurnDraft,
 } from "../chat/transcript-entry";
 import { expandKeyHint, replaceTabs } from "../render/render-utils";
+import { formatClockTime } from "../render/clock";
 import { formatKeyHint } from "../app-keybindings";
 import { editorKey, editorKeys } from "../chrome/keybinding-hints";
 import { highlightCode, type ThemeColor, theme } from "../theme/theme";
-import { commandFromToolCall, extractBlocks, extractLinks } from "./copy-targets";
 import { matchesAppToolsExpand, matchesSelectCancel, matchesSelectDown, matchesSelectUp } from "../keybinding-matchers";
-import { ChatTranscriptBuilder } from "../chat/chat-transcript-builder";
+import type { ChatTranscriptBuilderDeps } from "../chat/chat-transcript-builder";
 import { TranscriptBrowser, type TranscriptBrowserFrame } from "../chat/transcript-browser";
-import {
-	appendOutlineEntries,
-	type ComposedColumn,
-	composeOutlineColumn,
-	type OutlineTarget,
-	outlineRows,
-} from "../chat/transcript-outline";
+import { type CopyBlock, collectBlocks, targetCopy, turnPreview } from "../chat/transcript-copy";
+import { TranscriptReplay } from "../chat/transcript-replay";
+import { type ComposedColumn, composeOutlineColumn, type OutlineTarget, outlineRows } from "../chat/transcript-outline";
 import { code, compact, md, node, row, span, text } from "../native/describe";
 import type { DescribeContext, NativeChild, NativeNode, NativeUiEvent } from "../native/node";
 import { actionHint, hintsRow, type NativeHint, overlayCard } from "../native/overlay";
@@ -103,11 +93,10 @@ function turnSummary(entry: TranscriptEntry): { label: string; role: string } {
 	}
 }
 
-/** Local `HH:MM` of an entry's persisted timestamp; empty when unparsable. */
+/** `HH:MM` of an entry's persisted timestamp in the clock zone; empty when unparsable. */
 function entryTime(entry: TranscriptEntry): string {
-	const date = new Date(entry.timestamp);
-	if (Number.isNaN(date.getTime())) return "";
-	return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+	const ms = Date.parse(entry.timestamp);
+	return Number.isNaN(ms) ? "" : formatClockTime(ms, { seconds: false });
 }
 
 /**
@@ -130,27 +119,6 @@ function turnItem(target: OutlineTarget, detail?: TspText): NativeNode {
 		undefined,
 		target.turnId,
 	);
-}
-
-/** Preview of a turn's text: prose as markdown, command/tool output as a plain code block. */
-export function turnPreview(target: OutlineTarget, content: string): NativeNode {
-	if (!content.trim()) return text([span("(no text)", "muted")]);
-	const message = transcriptEntryMessage(target.entries[0]!);
-	switch (message?.role) {
-		case "assistant":
-			// A pure tool turn previews its joined commands/results, not prose.
-			return message.content.some(part => part.type === "text" && part.text.trim())
-				? md(content)
-				: code(content, { wrap: true });
-		case "user":
-		case "custom":
-		case "hookMessage":
-		case "compactionSummary":
-		case "branchSummary":
-			return md(content);
-		default:
-			return code(content, { wrap: true });
-	}
 }
 
 /** Argument keys naming what a tool call works on, in preference order. */
@@ -267,17 +235,7 @@ function previewSection(
 	);
 }
 
-export interface CopySelectorDeps {
-	ui: TUI;
-	getTool?: (name: string) => AgentTool | undefined;
-	/** Whether the active registry entry came from a built-in factory. */
-	isBuiltInTool?: (name: string) => boolean;
-	getMessageRenderer?: (customType: string) => MessageRenderer | undefined;
-	cwd: string;
-	hideThinkingBlock?: () => boolean;
-	proseOnlyThinking?: () => boolean;
-	linkTargets?: ReadonlyMap<string, string>;
-	requestRender: () => void;
+export interface CopySelectorDeps extends ChatTranscriptBuilderDeps {
 	/** Replaces the "Copy" header when the picker is reused for another purpose. */
 	title?: string;
 	/** Verb shown for the pick action in hints and block controls (default "copy"). */
@@ -299,22 +257,6 @@ export interface CopyPickSource {
 	block?: CopyBlock;
 }
 
-/** One copyable inner block of a transcript turn. */
-export interface CopyBlock {
-	/** Short kind label ("code · ts", "bash command", "read result", …). */
-	label: string;
-	/** Exact text placed on the clipboard. */
-	content: string;
-	/** Transcript entry that produced this block. */
-	entry: TranscriptEntry;
-	/** Markdown code/quote block, or a bash/eval tool-call command. */
-	kind?: "code" | "quote" | "command";
-	/** Highlight language for the block preview. */
-	language?: string;
-	/** Set for link blocks: the URL `o` opens. `content` is the same URL. */
-	href?: string;
-}
-
 /** Preview rows shown per block in the descended view; copy always takes the full text. */
 const BLOCK_PREVIEW_LINES = 12;
 /** The copy picker's outline stroke — green, distinct from the rewind selector's accent. */
@@ -329,23 +271,16 @@ interface ControlRegion {
 }
 
 export class CopySelectorComponent implements Component {
-	#builder: ChatTranscriptBuilder;
+	#replay: TranscriptReplay;
 	#browser: TranscriptBrowser;
-	#targets: OutlineTarget[] = [];
 	#selected = 0;
 	#visible: boolean[] | undefined;
-	#toolDisplayState: ToolDisplayState = chatTranscriptDisplayPreferences.toolState;
 	/** Inner blocks of the selected turn while descended, else undefined. */
 	#blocks: CopyBlock[] | undefined;
 	#blockSelected = 0;
 	#blockCache = new Map<string, CopyBlock[]>();
 	/** Click targets of the last render, keyed by composed-column line index. */
 	#controls = new Map<number, ControlRegion[]>();
-
-	/** Whole branch; the picker may currently replay only its tail. */
-	#entries: TranscriptEntry[];
-	/** True while older history is still unreplayed. */
-	#truncated = false;
 
 	/** Last described root and the state it was built from. */
 	#native: { memo: string; targets: OutlineTarget[]; blocks: CopyBlock[] | undefined; node: NativeNode } | undefined;
@@ -360,33 +295,12 @@ export class CopySelectorComponent implements Component {
 		entries: TranscriptEntry[],
 		private readonly deps: CopySelectorDeps,
 	) {
-		this.#entries = entries;
-		const tail = recentTranscriptEntries(entries);
-		this.#truncated = tail.length < entries.length;
-		this.#builder = this.#replay(tail);
-		this.#selected = Math.max(0, this.#targets.length - 1);
+		this.#replay = new TranscriptReplay(entries, deps);
+		this.#selected = Math.max(0, this.#replay.targets.length - 1);
 		this.#browser = new TranscriptBrowser({
 			getHeight: () => this.deps.ui.terminal?.rows || process.stdout.rows || 40,
 			frame: context => this.#frame(context.contentWidth),
 		});
-	}
-
-	/** Build a transcript for `entries` and adopt its targets. */
-	#replay(entries: TranscriptEntry[]): ChatTranscriptBuilder {
-		const builder = new ChatTranscriptBuilder({
-			ui: this.deps.ui,
-			getTool: this.deps.getTool,
-			isBuiltInTool: this.deps.isBuiltInTool,
-			getMessageRenderer: this.deps.getMessageRenderer,
-			cwd: this.deps.cwd,
-			hideThinkingBlock: this.deps.hideThinkingBlock,
-			proseOnlyThinking: this.deps.proseOnlyThinking,
-			linkTargets: this.deps.linkTargets,
-			requestRender: this.deps.requestRender,
-		});
-		builder.setToolDisplayState(this.#toolDisplayState);
-		this.#targets = appendOutlineEntries(builder, entries);
-		return builder;
 	}
 
 	/**
@@ -394,15 +308,10 @@ export class CopySelectorComponent implements Component {
 	 * full replay cost once, only when the user asks for older history.
 	 */
 	#loadFullHistory(): void {
-		if (!this.#truncated) return;
-		const selectedId = this.#targets[this.#selected]?.turnId;
-		const previous = this.#builder;
-		this.#builder = this.#replay(this.#entries);
-		previous.dispose();
-		this.#truncated = false;
+		const restored = this.#replay.loadFull(this.#selected);
+		if (restored === undefined) return;
 		this.#visible = undefined;
-		const restored = selectedId ? this.#targets.findIndex(target => target.turnId === selectedId) : -1;
-		this.#selected = restored >= 0 ? restored : Math.max(0, this.#targets.length - 1);
+		this.#selected = restored;
 		this.#blocks = undefined;
 		this.#blockSelected = 0;
 		this.deps.requestRender();
@@ -410,16 +319,16 @@ export class CopySelectorComponent implements Component {
 
 	/** Number of copyable transcript items; hosts skip mounting when zero. */
 	get targetCount(): number {
-		return this.#targets.length;
+		return this.#replay.targets.length;
 	}
 
 	invalidate(): void {
-		this.#builder.container.invalidate();
+		this.#replay.builder.container.invalidate();
 		this.#browser.invalidate();
 	}
 
 	dispose(): void {
-		this.#builder.dispose();
+		this.#replay.dispose();
 	}
 
 	#blocksFor(target: OutlineTarget): CopyBlock[] {
@@ -453,8 +362,7 @@ export class CopySelectorComponent implements Component {
 			return;
 		}
 		if (matchesAppToolsExpand(data)) {
-			this.#builder.cycleToolDisplayState();
-			this.#toolDisplayState = this.#builder.toolDisplayState;
+			this.#replay.cycleToolDisplayState();
 			this.deps.requestRender();
 			return;
 		}
@@ -501,7 +409,7 @@ export class CopySelectorComponent implements Component {
 	/** Right: replace the outlined turn with its inner blocks. */
 	#descend(): void {
 		if (this.#blocks) return;
-		const target = this.#targets[this.#selected];
+		const target = this.#replay.targets[this.#selected];
 		if (!target) return;
 		const blocks = this.#blocksFor(target);
 		if (blocks.length === 0) return;
@@ -517,7 +425,7 @@ export class CopySelectorComponent implements Component {
 			if (block) this.deps.onPick(block.content, block.label, { entry: block.entry, block });
 			return;
 		}
-		const target = this.#targets[this.#selected];
+		const target = this.#replay.targets[this.#selected];
 		if (!target) return;
 		const item = targetCopy(target, this.#blocksFor(target));
 		this.deps.onPick(item.content, item.label, { entry: target.entries[0]! });
@@ -563,19 +471,14 @@ export class CopySelectorComponent implements Component {
 			}
 			return;
 		}
-		let index = this.#selected + delta;
-		while (index >= 0 && index < this.#targets.length) {
-			if (this.#visible?.[index] !== false) {
-				this.#selected = index;
-				this.deps.requestRender();
-				return;
-			}
-			index += delta;
-		}
-		// Stepping above the replayed tail continues into the earlier history.
-		if (delta < 0 && this.#truncated) {
+		const next = this.#replay.step(this.#selected, delta, index => this.#visible?.[index] !== false);
+		if (next === "load") {
+			// Stepping above the replayed tail continues into the earlier history.
 			this.#loadFullHistory();
 			this.#moveVertical(delta);
+		} else if (next !== undefined) {
+			this.#selected = next;
+			this.deps.requestRender();
 		}
 	}
 
@@ -613,7 +516,7 @@ export class CopySelectorComponent implements Component {
 				this.#loadFullHistory();
 				return;
 			}
-			const index = this.#targets.findIndex(target => target.turnId === event.item);
+			const index = this.#replay.targets.findIndex(target => target.turnId === event.item);
 			if (index < 0) return;
 			this.#selected = index;
 		} else if (event.key === "blocks" && this.#blocks) {
@@ -650,7 +553,7 @@ export class CopySelectorComponent implements Component {
 					return;
 			}
 		}
-		const index = this.#targets.findIndex(target => target.turnId === event.item);
+		const index = this.#replay.targets.findIndex(target => target.turnId === event.item);
 		if (index < 0) return;
 		if (index !== this.#selected || this.#blocks) {
 			this.#selected = index;
@@ -663,7 +566,7 @@ export class CopySelectorComponent implements Component {
 
 	/** Pick the preview section keyed `key` (`whole` or `b<index>`) of the selected turn. */
 	#pickSection(key: string): void {
-		const target = this.#targets[this.#selected];
+		const target = this.#replay.targets[this.#selected];
 		if (!target) return;
 		const blocks = this.#blocksFor(target);
 		if (key === "whole") {
@@ -686,12 +589,12 @@ export class CopySelectorComponent implements Component {
 	 * `omp.picker.block.focused` role and the preview owns the focus.
 	 */
 	#describePicker(): NativeNode {
-		const memo = `${this.#selected}|${this.#blockSelected}|${this.#truncated}`;
+		const memo = `${this.#selected}|${this.#blockSelected}|${this.#replay.truncated}`;
 		const cached = this.#picker;
-		if (cached?.memo === memo && cached.targets === this.#targets && cached.blocks === this.#blocks) {
+		if (cached?.memo === memo && cached.targets === this.#replay.targets && cached.blocks === this.#blocks) {
 			return cached.node;
 		}
-		const target = this.#targets[this.#selected];
+		const target = this.#replay.targets[this.#selected];
 		const blocks = target ? this.#blocksFor(target) : [];
 		const descended = this.#blocks !== undefined;
 		const focused = this.#blocks?.[this.#blockSelected];
@@ -706,16 +609,16 @@ export class CopySelectorComponent implements Component {
 			preview: "side",
 			query: null,
 			columns: TIMELINE_COLUMNS,
-			items: this.#pickerItems.of(this.#targets),
+			items: this.#pickerItems.of(this.#replay.targets),
 			selected: target?.turnId ?? null,
-			total: this.#targets.length,
+			total: this.#replay.targets.length,
 			empty: "Nothing to copy",
 			focus: descended ? "preview" : "list",
 			actions: compact([
 				pickerAction("pick", `${action[0]!.toUpperCase()}${action.slice(1)}`, "enter", { primary: true }),
 				!descended && blocks.length > 0 ? pickerAction("blocks", "Blocks", "right") : undefined,
 				focused?.href && this.deps.onOpen ? pickerAction("open-link", "Open link", "o") : undefined,
-				!descended && this.#truncated ? pickerAction("earlier", "Earlier turns", "a") : undefined,
+				!descended && this.#replay.truncated ? pickerAction("earlier", "Earlier turns", "a") : undefined,
 				descended ? { ...CLOSE_ACTION, label: "Back" } : CLOSE_ACTION,
 			]),
 		};
@@ -741,17 +644,17 @@ export class CopySelectorComponent implements Component {
 			});
 		}
 		const root = picker(props, preview);
-		this.#picker = { memo, targets: this.#targets, blocks: this.#blocks, node: root };
+		this.#picker = { memo, targets: this.#replay.targets, blocks: this.#blocks, node: root };
 		return root;
 	}
 
 	#describeCard(): NativeNode {
-		const memo = `${this.#selected}|${this.#blockSelected}|${this.#truncated}`;
+		const memo = `${this.#selected}|${this.#blockSelected}|${this.#replay.truncated}`;
 		const cached = this.#native;
-		if (cached?.memo === memo && cached.targets === this.#targets && cached.blocks === this.#blocks) {
+		if (cached?.memo === memo && cached.targets === this.#replay.targets && cached.blocks === this.#blocks) {
 			return cached.node;
 		}
-		const target = this.#targets[this.#selected];
+		const target = this.#replay.targets[this.#selected];
 		const action = this.deps.actionLabel ?? "copy";
 		const upDown = actionHint(["tui.select.up", "tui.select.down"], this.#blocks ? "block" : "step");
 		const cancel = actionHint("tui.select.cancel", this.#blocks ? "back" : "close");
@@ -809,7 +712,7 @@ export class CopySelectorComponent implements Component {
 				upDown,
 				blocks.length > 0 ? { keys: ["right"], label: "blocks" } : undefined,
 				{ keys: ["enter"], label: action },
-				this.#truncated ? { keys: ["a"], label: "earlier turns" } : undefined,
+				this.#replay.truncated ? { keys: ["a"], label: "earlier turns" } : undefined,
 				cancel,
 			];
 		}
@@ -820,16 +723,16 @@ export class CopySelectorComponent implements Component {
 			span(`${theme.sep.dot}pick what to put on the clipboard`, "dim"),
 		];
 		const root = overlayCard("omp.overlay.copy", head, children);
-		this.#native = { memo, targets: this.#targets, blocks: this.#blocks, node: root };
+		this.#native = { memo, targets: this.#replay.targets, blocks: this.#blocks, node: root };
 		return root;
 	}
 
 	#transcriptItems(): NativeNode[] {
 		const cached = this.#nativeItems;
-		if (cached?.targets === this.#targets && cached.truncated === this.#truncated) return cached.items;
-		const items = this.#targets.map(target => turnItem(target));
-		if (this.#truncated) items.unshift(earlierTurnsItem);
-		this.#nativeItems = { targets: this.#targets, truncated: this.#truncated, items };
+		if (cached?.targets === this.#replay.targets && cached.truncated === this.#replay.truncated) return cached.items;
+		const items = this.#replay.targets.map(target => turnItem(target));
+		if (this.#replay.truncated) items.unshift(earlierTurnsItem);
+		this.#nativeItems = { targets: this.#replay.targets, truncated: this.#replay.truncated, items };
 		return items;
 	}
 
@@ -857,8 +760,8 @@ export class CopySelectorComponent implements Component {
 	}
 
 	#frame(contentWidth: number): TranscriptBrowserFrame {
-		const children = this.#builder.container.children;
-		const prepared = this.#browser.prepareOutline(children, this.#targets, this.#selected, contentWidth);
+		const children = this.#replay.builder.container.children;
+		const prepared = this.#browser.prepareOutline(children, this.#replay.targets, this.#selected, contentWidth);
 		this.#visible = prepared.visible;
 		if (prepared.selected !== this.#selected) {
 			this.#selected = prepared.selected;
@@ -866,7 +769,7 @@ export class CopySelectorComponent implements Component {
 			this.#blockSelected = 0;
 		}
 
-		const target = this.#targets[this.#selected];
+		const target = this.#replay.targets[this.#selected];
 		const blocks = target ? this.#blocksFor(target) : [];
 		let composed: ComposedColumn;
 		this.#controls = new Map();
@@ -892,7 +795,7 @@ export class CopySelectorComponent implements Component {
 			// The caption on the outline advertises Right's descent into blocks.
 			composed = this.#browser.composeOutline({
 				children,
-				targets: this.#targets,
+				targets: this.#replay.targets,
 				selected: this.#selected,
 				columnWidth: contentWidth,
 				prepared,
@@ -914,7 +817,7 @@ export class CopySelectorComponent implements Component {
 		const cancel = editorKey("tui.select.cancel");
 		const hint = this.#blocks
 			? `${this.#blockSelected + 1}/${this.#blocks.length}  ${upDown} block  ${formatKeyHint("left")}/${cancel} back  ${enter} ${action}${openHint}  click ${theme.cmd.copy}/${theme.cmd.share}`
-			: `${this.#targets.length > 0 ? `${this.#selected + 1}/${this.#targets.length}  ` : ""}${upDown} step  ${blocks.length > 0 ? `${formatKeyHint("right")} blocks  ` : ""}${enter} ${action}  ${this.#truncated ? `${formatKeyHint("a")} earlier turns  ` : ""}${expandKeyHint()} tool display  ${cancel} close`;
+			: `${this.#replay.targets.length > 0 ? `${this.#selected + 1}/${this.#replay.targets.length}  ` : ""}${upDown} step  ${blocks.length > 0 ? `${formatKeyHint("right")} blocks  ` : ""}${enter} ${action}  ${this.#replay.truncated ? `${formatKeyHint("a")} earlier turns  ` : ""}${expandKeyHint()} tool display  ${cancel} close`;
 		const anchorId = target
 			? this.#blocks
 				? `copy:${target.turnId}:block:${this.#blockSelected}`
@@ -998,156 +901,4 @@ export class CopySelectorComponent implements Component {
 		lines.push("");
 		return { lines, selStart, selEnd };
 	}
-}
-
-/** Raw multi-line text of a user message (string or text blocks). */
-function rawUserText(message: Extract<SessionMessageEntry["message"], { role: "user" }>): string {
-	if (typeof message.content === "string") return message.content;
-	return message.content
-		.filter((block): block is { type: "text"; text: string } => block.type === "text")
-		.map(block => block.text)
-		.join("\n");
-}
-
-/** Concatenated visible text blocks of an assistant message. */
-function assistantVisibleText(message: Extract<SessionMessageEntry["message"], { role: "assistant" }>): string {
-	let text = "";
-	for (const content of message.content) {
-		if (content.type === "text") text += content.text;
-	}
-	return text.trim();
-}
-
-/** Joined text content of a tool result. */
-function toolResultText(message: Extract<SessionMessageEntry["message"], { role: "toolResult" }>): string {
-	return message.content
-		.filter((block): block is { type: "text"; text: string } => block.type === "text")
-		.map(block => block.text)
-		.join("\n")
-		.trim();
-}
-
-function pushMarkdownBlocks(blocks: CopyBlock[], text: string, entry: TranscriptEntry): void {
-	for (const block of extractBlocks(text)) {
-		if (block.kind === "code") {
-			blocks.push({
-				label: block.lang ? `${block.lang} code` : "code",
-				content: block.code,
-				entry,
-				kind: "code",
-				language: block.lang || undefined,
-			});
-		} else {
-			blocks.push({ label: "quote", content: block.text, entry, kind: "quote" });
-		}
-	}
-	// Links follow the message's blocks. The preview shows the whole URL on one
-	// row, so a link the transcript wrapped is copied or opened intact.
-	for (const link of extractLinks(text)) {
-		blocks.push({
-			label: link.text !== link.href ? `link${theme.sep.dot}${link.text}` : "link",
-			content: link.href,
-			entry,
-			href: link.href,
-		});
-	}
-}
-
-/** Inner blocks of one turn: markdown code/quotes, commands, and tool output. */
-export function collectBlocks(entries: readonly TranscriptEntry[]): CopyBlock[] {
-	const blocks: CopyBlock[] = [];
-	for (const entry of entries) {
-		const message = transcriptEntryMessage(entry);
-		if (!message) continue;
-		switch (message.role) {
-			case "user":
-				pushMarkdownBlocks(blocks, rawUserText(message), entry);
-				break;
-			case "assistant": {
-				pushMarkdownBlocks(blocks, assistantVisibleText(message), entry);
-				for (const content of message.content) {
-					if (content.type !== "toolCall") continue;
-					const command = commandFromToolCall(content);
-					if (command) {
-						blocks.push({
-							label: command.kind === "bash" ? "bash command" : "eval code",
-							content: command.code,
-							entry,
-							kind: "command",
-							language: command.language,
-						});
-					}
-				}
-				break;
-			}
-			case "toolResult": {
-				const text = toolResultText(message);
-				if (text) blocks.push({ label: `${message.toolName} result`, content: text, entry });
-				break;
-			}
-			case "bashExecution":
-				blocks.push({ label: "command", content: message.command, entry, language: "bash" });
-				if (message.output.trim()) blocks.push({ label: "output", content: message.output, entry });
-				break;
-			case "pythonExecution":
-				blocks.push({ label: "eval code", content: message.code, entry, language: "python" });
-				if (message.output.trim()) blocks.push({ label: "output", content: message.output, entry });
-				break;
-			default:
-				break;
-		}
-	}
-	return blocks;
-}
-
-/** Clipboard payload for a whole turn, falling back to its blocks when the turn has no prose. */
-export function targetCopy(target: OutlineTarget, blocks: readonly CopyBlock[]): { content: string; label: string } {
-	const entry = target.entries[0]!;
-	const message = transcriptEntryMessage(entry);
-	switch (message?.role) {
-		case "user":
-			return { content: rawUserText(message), label: "user message" };
-		case "assistant": {
-			const text = assistantVisibleText(message);
-			if (text) return { content: text, label: "assistant message" };
-			break;
-		}
-		case "toolResult": {
-			const text = toolResultText(message);
-			if (text) return { content: text, label: `${message.toolName} result` };
-			break;
-		}
-		case "bashExecution":
-			return {
-				content: [message.command, message.output].filter(part => part.trim()).join("\n"),
-				label: "bash execution",
-			};
-		case "pythonExecution":
-			return {
-				content: [message.code, message.output].filter(part => part.trim()).join("\n"),
-				label: "eval execution",
-			};
-		case "compactionSummary":
-		case "branchSummary":
-			return { content: message.summary, label: "summary" };
-		case "custom":
-		case "hookMessage": {
-			// A user-invoked skill/collab prompt copies as what the user typed, not the expanded body.
-			const draft = message.role === "custom" ? userTurnDraft(entry) : undefined;
-			if (draft?.trim()) return { content: draft, label: "user message" };
-			const content =
-				typeof message.content === "string"
-					? message.content
-					: message.content
-							.filter((block): block is { type: "text"; text: string } => block.type === "text")
-							.map(block => block.text)
-							.join("\n");
-			if (content.trim()) return { content, label: "message" };
-			break;
-		}
-		default:
-			break;
-	}
-	// No direct prose (e.g. a pure tool turn): fall back to its blocks joined.
-	return { content: blocks.map(block => block.content).join("\n\n"), label: "turn content" };
 }

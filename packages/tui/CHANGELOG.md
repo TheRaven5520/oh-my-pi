@@ -14,6 +14,11 @@
 - Central focus mode (`CentralFocusOptions`): a single-chat view that renders only assistant reply text through the normal transcript builder, keeps Central's question forms, and adds a prefixed composer with local slash commands. It keeps the last view and draft and shows `not responding; retrying` while the chat does not answer, is unlisted, or is restarting.
 - `TUI.refreshHistory()` re-presents committed history after an in-place presentation change, rewriting only the physical screen when nothing in native scrollback changed and falling back to the full `resetDisplay()` replay otherwise.
 
+### Changed
+- The `/copy` picker's turn times and the usage dashboard's `resets 18:00` / `resets Tue 18:00` labels now follow `display.timeZone`, like other clock times; they used the process time zone. `formatClockTime` takes `seconds: false` for `HH:MM`.
+- Central renders only a chat's new messages when its transcript grows, instead of rebuilding the whole transcript on every new message; a reload whose earlier messages changed (or whose capped window moved) still rebuilds.
+- The copy and rewind pickers share one transcript replay (`chat/transcript-replay.ts`); the turn block and clipboard helpers (`collectBlocks`, `targetCopy`, `turnPreview`, `CopyBlock`) moved from `overlays/copy-selector` to `chat/transcript-copy.ts`. `CopySelectorDeps`, `RewindSelectorDeps` and `AgentTranscriptViewerDeps` extend `ChatTranscriptBuilderDeps`.
+
 ### Fixed
 - Expanding or collapsing a tool card (click, native scrollback click, or after wheel browsing), Ctrl+O and the thinking toggle no longer clear scrollback and rewrite the whole transcript: only the screen is rewritten unless a changed row already sits in scrollback. A collapse refills the top of the screen from the transcript instead of leaving a gap; until new output pushes them away, those rows also appear just above the screen when scrolling the terminal's own scrollback.
 - The terminal's cell-size reply on every start or resume no longer re-renders every component when the size is unchanged, and clickable tool rows reuse last frame's link decoration and owner lookup instead of rebuilding them for every row every frame.
