@@ -85,8 +85,8 @@ function isGoogleVertexAuthenticatedModel(model: Model<Api>): boolean {
 }
 
 /**
- * Whether {@link model} is an official first-party endpoint whose stream needs
- * no leaked-thinking healing — the official Anthropic API and the official
+ * Whether {@link model} is a first-party route whose stream needs no
+ * leaked-thinking healing — the official Anthropic API and the official
  * OpenAI / OpenAI-Codex endpoints return structured thinking blocks and never
  * leak reasoning idioms into the visible text channel.
  *
@@ -98,9 +98,22 @@ function isGoogleVertexAuthenticatedModel(model: Model<Api>): boolean {
  * `https://api.openai.com.evil/`. Anthropic Foundry (`CLAUDE_CODE_USE_FOUNDRY`)
  * redirects an empty `baseUrl` to `FOUNDRY_BASE_URL`, so the check runs against
  * that effective endpoint — exempt only when it resolves to the official host.
+ *
+ * SpriliCred's `sprilicred-anthropic` (Messages API → Anthropic) and
+ * `sprilicred-openai` (Responses API → OpenAI/Codex) relay those same
+ * structured-thinking upstreams, so they are exempt too — but only for the
+ * model lineage that route serves (Claude on the Anthropic route, GPT/o-series
+ * on the OpenAI route, over the API `omp login sprilicred` writes). Any other
+ * model kept under those provider ids (e.g. a retired GLM/Muse row in
+ * `models.yml`), and every other `sprilicred-*` route (OpenRouter relay,
+ * DeepSeek), stays healed.
  */
 function isLeakedThinkingHealExempt(model: Model<Api>): boolean {
 	switch (model.provider) {
+		case "sprilicred-anthropic":
+			return model.api === "anthropic-messages" && model.identity.class === "anthropic";
+		case "sprilicred-openai":
+			return model.api === "openai-responses" && model.identity.class === "openai";
 		case "anthropic": {
 			// Mirror resolveAnthropicBaseUrl's effective endpoint: Foundry redirects
 			// an empty baseUrl to FOUNDRY_BASE_URL; otherwise an explicit non-official

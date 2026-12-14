@@ -5,6 +5,9 @@
 ### Added
 
 - `shellQuote` POSIX single-quotes a shell argument; it replaces the private copies in coding-agent.
+### Changed
+
+- The `NODE_EXTRA_CA_CERTS` fetch wrapper reuses one merged root-plus-extra CA list instead of rebuilding it for every request.
 
 ### Fixed
 

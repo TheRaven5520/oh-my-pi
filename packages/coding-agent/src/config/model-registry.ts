@@ -28,6 +28,7 @@ import { applyCatalogMetrics, CatalogMetricsIndex } from "@oh-my-pi/pi-catalog/i
 import { getModelCacheWriteStats, readModelCache } from "@oh-my-pi/pi-catalog/model-cache";
 import {
 	createModelManager,
+	fingerprintBundledModels,
 	fingerprintStaticModels,
 	type ModelManagerOptions,
 	type ModelRefreshStrategy,
@@ -1336,7 +1337,10 @@ export class ModelRegistry {
 					? (getBundledModels(providerId as Parameters<typeof getBundledModels>[0]) as Model<Api>[])
 					: undefined;
 			const bundledFingerprint = bundledModels
-				? fingerprintStaticModels(bundledModels, sharedCatalogProvider && !additiveSharedCatalogProvider)
+				? fingerprintBundledModels(
+						providerId as Parameters<typeof getBundledModels>[0],
+						sharedCatalogProvider && !additiveSharedCatalogProvider,
+					)
 				: undefined;
 			// A matching cache may contain provider-endpoint overrides. Strip
 			// same-id rows only across a bundled-catalog upgrade, where the
@@ -1396,10 +1400,10 @@ export class ModelRegistry {
 					bundledFingerprint !== undefined &&
 					(cache.staticFingerprint === bundledFingerprint ||
 						cache.staticFingerprint.startsWith(`${bundledFingerprint}:drop:`));
+				// `bundledFingerprint` used the same authoritative flag (shared catalog here).
 				const cachedSnapshotMatchesBundled =
-					bundledModels !== undefined &&
-					fingerprintStaticModels(cache.models, !additiveSharedCatalogProvider) ===
-						fingerprintStaticModels(bundledModels, !additiveSharedCatalogProvider);
+					bundledFingerprint !== undefined &&
+					fingerprintStaticModels(cache.models, !additiveSharedCatalogProvider) === bundledFingerprint;
 				const cacheContributed = additiveSharedCatalogProvider
 					? cachedModels.some(model => bundledById?.has(model.id) !== true)
 					: !(cacheMatchesBundledFingerprint && cachedSnapshotMatchesBundled);

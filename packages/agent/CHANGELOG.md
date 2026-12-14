@@ -9,6 +9,7 @@
 ### Changed
 
 - `addBeforeModelCallHook` now receives `(context, signal)`, including queued messages awaiting emission, so hosts can safely decide model changes before provider context preparation.
+- Streaming `message_update` snapshots reuse an open tool call's argument copy until the provider re-parses its arguments, instead of re-copying the argument tree on every delta.
 
 ## [18.6.1] - 2026-10-04
 

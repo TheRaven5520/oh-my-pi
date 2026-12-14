@@ -6,6 +6,10 @@
 
 - Added the Responses compat flag `explicitNonStrictTools` (also settable in `models.yml`): send `strict: false` on every function tool omp does not send strict, even where `supportsStrictMode` resolves `false`, for endpoints that read an omitted `strict` as `true`. It defaults on for SpriliCred (`sprilicred-*`) providers, matched by provider id, and never turns `strict: true` on.
 
+### Changed
+
+- Added `fingerprintBundledModels`: a provider's bundled-catalog fingerprint is computed once per process instead of re-serializing the whole static list on every discovery refresh.
+
 ### Removed
 
 - Removed the `server-side-fallback-models` and `fallback-credit-targets` catalog axes, their rules for Fable/Mythos and Factory Droid, and the `compat/server-side-fallback` and `compat/fallback-credit` modules.

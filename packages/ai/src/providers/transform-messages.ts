@@ -493,6 +493,11 @@ export function withCredentialRedaction<T>(enabled: boolean, fn: () => T): T {
 
 export function redactSensitiveCredentials(text: string): string {
 	if (!isCredentialRedactionActive()) return text;
+	return redactCredentialTokens(text);
+}
+
+/** {@link redactSensitiveCredentials} without the active-scope check, for callers that already checked it. */
+function redactCredentialTokens(text: string): string {
 	return text.replace(SENSITIVE_TOKEN_RE, match => {
 		if (!hasPlausibleCredentialEntropy(match)) return match;
 		const lower = match.toLowerCase();
@@ -514,30 +519,107 @@ export function redactSensitiveCredentials(text: string): string {
 
 export function redactSensitiveInObject(val: unknown): { result: unknown; changed: boolean } {
 	if (!isCredentialRedactionActive()) return { result: val, changed: false };
-	if (typeof val === "string") {
-		const redacted = redactSensitiveCredentials(val);
-		return { result: redacted, changed: redacted !== val };
-	}
+	const result = redactCredentialsInTree(val);
+	return { result, changed: result !== val };
+}
+
+/**
+ * Copy-on-write credential redaction of a JSON-like tree: returns `val` itself
+ * when nothing inside it changed, otherwise a copy (plain arrays/objects along
+ * the changed paths; unchanged subtrees are shared).
+ */
+function redactCredentialsInTree(val: unknown): unknown {
+	if (typeof val === "string") return redactCredentialTokens(val);
 	if (Array.isArray(val)) {
-		let changed = false;
-		const result = val.map(item => {
-			const res = redactSensitiveInObject(item);
-			if (res.changed) changed = true;
-			return res.result;
-		});
-		return { result, changed };
+		let copy: unknown[] | undefined;
+		for (let i = 0; i < val.length; i++) {
+			const item: unknown = val[i];
+			const redacted = redactCredentialsInTree(item);
+			if (redacted === item) continue;
+			copy ??= val.slice();
+			copy[i] = redacted;
+		}
+		return copy ?? val;
 	}
 	if (val !== null && typeof val === "object") {
-		let changed = false;
-		const res: Record<string, unknown> = {};
-		for (const [k, v] of Object.entries(val)) {
-			const sub = redactSensitiveInObject(v);
-			if (sub.changed) changed = true;
-			res[k] = sub.result;
+		let copy: Record<string, unknown> | undefined;
+		for (const key in val) {
+			if (!Object.hasOwn(val, key)) continue;
+			const item: unknown = Reflect.get(val, key);
+			const redacted = redactCredentialsInTree(item);
+			if (redacted === item) continue;
+			copy ??= Object.fromEntries(Object.entries(val));
+			copy[key] = redacted;
 		}
-		return { result: res, changed };
+		return copy ?? val;
 	}
-	return { result: val, changed: false };
+	return val;
+}
+
+/**
+ * Redaction results per message/content block, valid while the redacted field
+ * still holds the same `source` (the same text, or the same tool-call
+ * `arguments` object — sent history is not mutated in place). Sessions resend
+ * the whole transcript on every request; this keeps each request's redaction
+ * work proportional to the new content instead of the whole history.
+ */
+const redactionMemo = new WeakMap<object, { source: unknown; result: object }>();
+
+function memoizedRedaction<T extends object>(owner: T, source: unknown, redact: () => T): T {
+	const cached = redactionMemo.get(owner);
+	if (cached && cached.source === source) return cached.result as T;
+	const result = redact();
+	redactionMemo.set(owner, { source, result });
+	return result;
+}
+
+function redactTextBlock<T extends { type: string }>(block: T): T {
+	if (block.type !== "text" || !("text" in block) || typeof block.text !== "string") return block;
+	const text = block.text;
+	return memoizedRedaction(block, text, () => {
+		const redacted = redactCredentialTokens(text);
+		return redacted === text ? block : { ...block, text: redacted };
+	});
+}
+
+function redactAssistantBlock(block: AssistantMessage["content"][number]): AssistantMessage["content"][number] {
+	if (block.type === "text") return redactTextBlock(block);
+	if (block.type === "thinking") {
+		const thinking = block.thinking;
+		return memoizedRedaction(block, thinking, () => {
+			const redacted = redactCredentialTokens(thinking);
+			return redacted === thinking ? block : { ...block, thinking: redacted, thinkingSignature: undefined };
+		});
+	}
+	if (block.type === "toolCall" && block.arguments) {
+		const args = block.arguments;
+		return memoizedRedaction(block, args, () => {
+			const redactedArgs = redactCredentialsInTree(args);
+			if (redactedArgs === args) return block;
+			return {
+				...block,
+				arguments:
+					redactedArgs && typeof redactedArgs === "object" && !Array.isArray(redactedArgs)
+						? (redactedArgs as Record<string, unknown>)
+						: undefined,
+				thoughtSignature: undefined,
+			} as AssistantMessage["content"][number];
+		});
+	}
+	return block;
+}
+
+/** `blocks` with each block passed through `redact`; the same array when no block changed. */
+function redactBlocks<T>(blocks: T[], redact: (block: T) => T): T[] {
+	let copy: T[] | undefined;
+	for (let i = 0; i < blocks.length; i++) {
+		const block = blocks[i]!;
+		const redacted = redact(block);
+		if (redacted === block) continue;
+		copy ??= blocks.slice();
+		copy[i] = redacted;
+	}
+	return copy ?? blocks;
 }
 
 function redactSensitiveCredentialsInMessages(messages: Message[]): Message[] {
@@ -545,78 +627,27 @@ function redactSensitiveCredentialsInMessages(messages: Message[]): Message[] {
 	return messages.map((msg): Message => {
 		if (msg.role === "user" || msg.role === "developer") {
 			const userMsg = msg as UserMessage | DeveloperMessage;
-			if (typeof userMsg.content === "string") {
-				const redacted = redactSensitiveCredentials(userMsg.content);
-				if (redacted === userMsg.content) return msg;
-				return { ...userMsg, content: redacted } as Message;
+			const userContent = userMsg.content;
+			if (typeof userContent === "string") {
+				return memoizedRedaction(msg, userContent, () => {
+					const redacted = redactCredentialTokens(userContent);
+					return redacted === userContent ? msg : ({ ...userMsg, content: redacted } as Message);
+				});
 			}
-			const contentArray = userMsg.content;
-			let changed = false;
-			const content = contentArray.map((block): UserMessage["content"][number] => {
-				if (block.type === "text") {
-					const redacted = redactSensitiveCredentials(block.text);
-					if (redacted !== block.text) {
-						changed = true;
-						return { ...block, text: redacted };
-					}
-				}
-				return block;
-			});
-			return (changed ? { ...userMsg, content } : userMsg) as Message;
+			const content = redactBlocks<Exclude<UserMessage["content"], string>[number]>(userContent, redactTextBlock);
+			return (content === userContent ? userMsg : { ...userMsg, content }) as Message;
 		}
 
 		if (msg.role === "toolResult") {
 			const toolResultMsg = msg as ToolResultMessage;
-			let changed = false;
-			const content = toolResultMsg.content.map((block): ToolResultMessage["content"][number] => {
-				if (block.type === "text") {
-					const redacted = redactSensitiveCredentials(block.text);
-					if (redacted !== block.text) {
-						changed = true;
-						return { ...block, text: redacted };
-					}
-				}
-				return block;
-			});
-			return (changed ? { ...toolResultMsg, content } : toolResultMsg) as Message;
+			const content = redactBlocks<ToolResultMessage["content"][number]>(toolResultMsg.content, redactTextBlock);
+			return (content === toolResultMsg.content ? toolResultMsg : { ...toolResultMsg, content }) as Message;
 		}
 
 		if (msg.role === "assistant") {
 			const assistantMsg = msg as AssistantMessage;
-			let changed = false;
-			const content = assistantMsg.content.map((block): AssistantMessage["content"][number] => {
-				if (block.type === "text") {
-					const redacted = redactSensitiveCredentials(block.text);
-					if (redacted !== block.text) {
-						changed = true;
-						return { ...block, text: redacted };
-					}
-				} else if (block.type === "thinking") {
-					const redacted = redactSensitiveCredentials(block.thinking);
-					if (redacted !== block.thinking) {
-						changed = true;
-						return { ...block, thinking: redacted, thinkingSignature: undefined };
-					}
-				} else if (block.type === "toolCall") {
-					if (block.arguments) {
-						const { result: redactedArgs, changed: argsChanged } = redactSensitiveInObject(block.arguments);
-						if (argsChanged) {
-							changed = true;
-							const castArgs =
-								redactedArgs && typeof redactedArgs === "object" && !Array.isArray(redactedArgs)
-									? (redactedArgs as Record<string, unknown>)
-									: undefined;
-							return {
-								...block,
-								arguments: castArgs,
-								thoughtSignature: undefined,
-							} as AssistantMessage["content"][number];
-						}
-					}
-				}
-				return block;
-			});
-			return (changed ? { ...assistantMsg, content } : assistantMsg) as Message;
+			const content = redactBlocks(assistantMsg.content, redactAssistantBlock);
+			return (content === assistantMsg.content ? assistantMsg : { ...assistantMsg, content }) as Message;
 		}
 
 		return msg;
