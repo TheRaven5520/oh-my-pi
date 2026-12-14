@@ -284,7 +284,7 @@ export class EventController {
 	#runEpoch = 0;
 	/** Epoch of the in-flight {@link #finishWhenAsyncWorkDrains} watch, if any. */
 	#asyncDrainWatchEpoch: number | undefined = undefined;
-	// Coalescing window for `message_update` events at the subscription boundary.
+	// Coalescing window for streaming updates at the subscription boundary.
 	// `message_update` carries the CUMULATIVE assistant message (every update
 	// re-lists all content blocks), so when a burst of deltas arrives faster than
 	// this window only the latest snapshot needs to rebuild streaming state — the
@@ -293,7 +293,10 @@ export class EventController {
 	// feeds it. Speech stays intact: `#vocalizeDelta` runs at ARRIVAL for every
 	// delta before the snapshot is coalesced away.
 	#pendingMessageUpdate: Extract<AgentSessionEvent, { type: "message_update" }> | undefined = undefined;
-	#messageUpdateTimer: NodeJS.Timeout | undefined = undefined;
+	// `tool_execution_update` frames are snapshots too (each replaces the card's
+	// partial result), so per tool call only the latest one in a window is applied.
+	#pendingToolUpdates = new Map<string, Extract<AgentSessionEvent, { type: "tool_execution_update" }>>();
+	#updateFlushTimer: NodeJS.Timeout | undefined = undefined;
 	/** Tail of the serialized dispatch chain; see #runSerialized. */
 	#dispatchTail: Promise<void> = Promise.resolve();
 	/** Whether a chained run is currently in flight (awaiting its own awaits). */
@@ -303,7 +306,7 @@ export class EventController {
 	// keeps working — the WeakSet makes the coalesced path speak each delta exactly
 	// once instead of twice.
 	#vocalizedMessageUpdates = new WeakSet<object>();
-	static readonly #MESSAGE_UPDATE_COALESCE_MS = 33;
+	static readonly #UPDATE_COALESCE_MS = 33;
 
 	constructor(private ctx: InteractiveModeContext) {
 		// Enhanced speech (`speech.enhanced`) rewrites blocks through the
@@ -436,11 +439,12 @@ export class EventController {
 		this.#detachToolApprovalPreviewWaiter = undefined;
 		this.#clearApprovalPreviewGates();
 		this.#clearReadToolCalls();
-		if (this.#messageUpdateTimer) {
-			clearTimeout(this.#messageUpdateTimer);
-			this.#messageUpdateTimer = undefined;
+		if (this.#updateFlushTimer) {
+			clearTimeout(this.#updateFlushTimer);
+			this.#updateFlushTimer = undefined;
 		}
 		this.#pendingMessageUpdate = undefined;
+		this.#pendingToolUpdates.clear();
 		this.#streamingReveal.stop();
 		this.#toolArgsReveal.stop();
 		this.#cancelIdleCompaction();
@@ -786,8 +790,8 @@ export class EventController {
 		// the final message (issue #7443 follow-up). When the tail has settled,
 		// dispatch stays synchronous: the flush's streaming rebuild runs before
 		// the listener's first await, preserving the timing the coalescing
-		// tests assert on. `message_update` enqueue is itself synchronous and
-		// needs no serialization.
+		// tests assert on. Update enqueue is itself synchronous and needs no
+		// serialization.
 		this.ctx.unsubscribe = this.ctx.session.subscribe(async (event: AgentSessionEvent) => {
 			// Coalesce the cumulative `message_update` deltas of a streaming turn
 			// into at most one handler run per window. `#handleMessageUpdate` is
@@ -802,8 +806,22 @@ export class EventController {
 				this.#enqueueMessageUpdate(event);
 				return;
 			}
+			// Tool output streams the same way: every partial frame replaces the
+			// card's result, so only the newest per call needs a re-layout. A final
+			// async snapshot (`completed`/`failed`) can settle a parked background
+			// card, so it is never superseded: it dispatches in order like any other
+			// event, after the pending frames are flushed.
+			if (event.type === "tool_execution_update") {
+				const asyncState = (event.partialResult.details as { async?: { state?: string } } | undefined)?.async
+					?.state;
+				if (asyncState !== "completed" && asyncState !== "failed") {
+					this.#pendingToolUpdates.set(event.toolCallId, event);
+					this.#scheduleUpdateFlush();
+					return;
+				}
+			}
 			await this.#runSerialized(async () => {
-				await this.#flushPendingMessageUpdate();
+				await this.#flushPendingUpdates();
 				await this.handleEvent(event);
 			});
 		});
@@ -872,39 +890,49 @@ export class EventController {
 		this.#vocalizeDelta(event);
 		this.#vocalizedMessageUpdates.add(event);
 		this.#pendingMessageUpdate = event;
-		if (this.#messageUpdateTimer) return;
-		this.#messageUpdateTimer = setTimeout(() => {
-			this.#messageUpdateTimer = undefined;
+		this.#scheduleUpdateFlush();
+	}
+
+	#scheduleUpdateFlush(): void {
+		if (this.#updateFlushTimer) return;
+		this.#updateFlushTimer = setTimeout(() => {
+			this.#updateFlushTimer = undefined;
 			// Mirror AgentSession.#emit: attach a catch so a streaming rebuild
 			// failure surfaces as a logged warning instead of a process-level
 			// unhandled rejection (the timer path has no listener to attach one).
 			// Runs inside the serialized dispatch chain so a message_end /
-			// agent_end landing mid-window cannot overtake this flush (issue
-			// #7443 follow-up).
+			// tool_execution_end / agent_end landing mid-window cannot overtake
+			// this flush (issue #7443 follow-up).
 			void this.#runSerialized(async () => {
-				await this.#flushPendingMessageUpdate();
+				await this.#flushPendingUpdates();
 			}).catch(err => {
-				logger.warn("Message update flush rejected", {
+				logger.warn("Streaming update flush rejected", {
 					error: err instanceof Error ? err.message : String(err),
 				});
 			});
-		}, EventController.#MESSAGE_UPDATE_COALESCE_MS);
+		}, EventController.#UPDATE_COALESCE_MS);
 	}
 
 	/**
-	 * Run the coalesced `message_update` handler on the latest pending snapshot
-	 * (dropping any superseded intermediates) and clear the queue. Safe to call
-	 * more than once; no-ops when nothing is pending.
+	 * Run the coalesced handlers on the latest pending `message_update`
+	 * snapshot, then the latest `tool_execution_update` per tool call (dropping
+	 * superseded intermediates), and clear the queues. Safe to call more than
+	 * once; no-ops (without awaiting) when nothing is pending.
 	 */
-	async #flushPendingMessageUpdate(): Promise<void> {
-		if (this.#messageUpdateTimer) {
-			clearTimeout(this.#messageUpdateTimer);
-			this.#messageUpdateTimer = undefined;
+	async #flushPendingUpdates(): Promise<void> {
+		if (this.#updateFlushTimer) {
+			clearTimeout(this.#updateFlushTimer);
+			this.#updateFlushTimer = undefined;
 		}
-		const event = this.#pendingMessageUpdate;
-		if (!event) return;
-		this.#pendingMessageUpdate = undefined;
-		await this.handleEvent(event);
+		const message = this.#pendingMessageUpdate;
+		if (message) {
+			this.#pendingMessageUpdate = undefined;
+			await this.handleEvent(message);
+		}
+		if (this.#pendingToolUpdates.size === 0) return;
+		const toolUpdates = [...this.#pendingToolUpdates.values()];
+		this.#pendingToolUpdates.clear();
+		for (const update of toolUpdates) await this.handleEvent(update);
 	}
 
 	/** Whether `#handleToolExecutionStart` has fired for this call id this turn. */
@@ -919,11 +947,12 @@ export class EventController {
 	 * session's transcript and must not bleed into the new one.
 	 */
 	resetTranscriptAnchors(): void {
-		if (this.#messageUpdateTimer) {
-			clearTimeout(this.#messageUpdateTimer);
-			this.#messageUpdateTimer = undefined;
+		if (this.#updateFlushTimer) {
+			clearTimeout(this.#updateFlushTimer);
+			this.#updateFlushTimer = undefined;
 		}
 		this.#pendingMessageUpdate = undefined;
+		this.#pendingToolUpdates.clear();
 		this.#resetReadGroup();
 		this.#lastVisibleBlockCount = 0;
 		this.#renderedCustomMessages.clear();
