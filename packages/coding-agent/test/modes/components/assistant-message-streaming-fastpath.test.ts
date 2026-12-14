@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test
 import type { AssistantMessage } from "@oh-my-pi/pi-ai";
 import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { AssistantMessageComponent } from "@oh-my-pi/pi-tui/chat/assistant-message";
-import { initTheme } from "@oh-my-pi/pi-tui/theme";
+import { getColorBlindMode, initTheme, setColorBlindMode } from "@oh-my-pi/pi-tui/theme";
 import { type Component, Container, Markdown } from "@oh-my-pi/pi-tui";
 
 const W = 100;
@@ -181,11 +181,13 @@ Average Latency: 1,240 ms
 	// Regression: theme/symbol changes reach the component via invalidate()
 	// (InteractiveMode clears the markdown render cache and invalidates the
 	// tree). Reused fast-path children captured getMarkdownTheme() at
-	// construction, so invalidate() MUST drop them and rebuild — otherwise a
-	// theme switch keeps rendering stale symbols until the message shape
-	// changes. Child identity is the load-bearing mechanism here: a kept
-	// instance is exactly a kept stale theme.
-	it("invalidate() rebuilds Markdown children instead of reusing fast-path state", () => {
+	// construction, so invalidate() after a theme change MUST drop them and
+	// rebuild — otherwise a theme switch keeps rendering stale symbols until
+	// the message shape changes. Child identity is the load-bearing mechanism
+	// here: a kept instance is exactly a kept stale theme. An invalidate with
+	// the same theme keeps the children (a display reset must not rebuild
+	// every message of the session).
+	it("invalidate() rebuilds Markdown children after a theme change instead of reusing fast-path state", async () => {
 		const collectMarkdown = (component: Container): Markdown[] => {
 			const found: Markdown[] = [];
 			const walk = (node: Component): void => {
@@ -211,10 +213,22 @@ Average Latency: 1,240 ms
 		}
 
 		reused.invalidate();
-		const rebuilt = collectMarkdown(reused);
-		expect(rebuilt.length).toBe(before.length);
-		for (let i = 0; i < rebuilt.length; i++) {
-			expect(rebuilt[i]).not.toBe(before[i]);
+		const kept = collectMarkdown(reused);
+		for (let i = 0; i < kept.length; i++) {
+			expect(kept[i]).toBe(before[i]);
+		}
+
+		const colorBlind = getColorBlindMode();
+		try {
+			await setColorBlindMode(!colorBlind);
+			reused.invalidate();
+			const rebuilt = collectMarkdown(reused);
+			expect(rebuilt.length).toBe(before.length);
+			for (let i = 0; i < rebuilt.length; i++) {
+				expect(rebuilt[i]).not.toBe(before[i]);
+			}
+		} finally {
+			await setColorBlindMode(colorBlind);
 		}
 	});
 

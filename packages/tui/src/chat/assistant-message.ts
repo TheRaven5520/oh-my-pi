@@ -349,6 +349,15 @@ export class AssistantMessageComponent extends Container {
 	#textColorTransform?: (text: string) => string;
 	#linkTargets: ReadonlyMap<string, string> = EMPTY_LINK_TARGETS;
 	#markdownTheme: MarkdownTheme | undefined;
+	/** The shared Markdown theme {@link #markdownTheme} was derived from. */
+	#proseThemeBase: MarkdownTheme | undefined;
+	/**
+	 * Theme inputs the content children were last built with (the last full
+	 * rebuild in {@link updateContent}); undefined until the first one.
+	 */
+	#builtWith: { epoch: number; markdown: MarkdownTheme; color: ((text: string) => string) | undefined } | undefined;
+	/** A display setter changed presentation that the next {@link invalidate} must apply by rebuilding. */
+	#rebuildOnInvalidate = false;
 	/** Block this reply reacts to; undefined when the preceding block takes no reactions. */
 	#reactionTarget: ReactionTarget | undefined;
 	/** Reaction lifted from the reply's opening emoji, once resolved. */
@@ -377,6 +386,7 @@ export class AssistantMessageComponent extends Container {
 		const snapshot = this.#linkTargets;
 		const markdownTheme = snapshot.size > 0 ? { ...base, resolveLink: (href: string) => snapshot.get(href) } : base;
 		this.#markdownTheme = markdownTheme;
+		this.#proseThemeBase = base;
 		return markdownTheme;
 	}
 
@@ -537,10 +547,27 @@ export class AssistantMessageComponent extends Container {
 
 	override invalidate(): void {
 		super.invalidate();
-		// Theme/symbol changes arrive via invalidate(). Fast-path children captured
-		// their theme at construction, so drop them and force the teardown path to
-		// rebuild with the current theme. Streaming updates call updateContent()
-		// directly and keep the fast path.
+		// Theme/symbol changes arrive via invalidate(). Children built by the
+		// last full rebuild captured their theme (and text colour) at
+		// construction, so rebuild with the current inputs when those moved,
+		// when a display setter deferred its change to this point, while the
+		// reply still streams, or when images may need re-sizing. Otherwise the
+		// recursive invalidate above already made every child re-render from
+		// the current terminal state, and a tree-wide invalidate (display reset,
+		// capability report) costs no Markdown rebuild and re-lex per message.
+		const built = this.#builtWith;
+		if (
+			built !== undefined &&
+			!this.#rebuildOnInvalidate &&
+			!this.#lastUpdateTransient &&
+			this.#toolImagesByCallId.size === 0 &&
+			!this.#lastMessage?.content.some(content => content.type === "image") &&
+			built.epoch === getThemeEpoch() &&
+			built.markdown === getMarkdownTheme() &&
+			built.color === this.#textColorTransform
+		) {
+			return;
+		}
 		this.#markdownTheme = undefined;
 		this.#fastPathKey = undefined;
 		this.#fastPathItems = undefined;
@@ -550,6 +577,7 @@ export class AssistantMessageComponent extends Container {
 	setHideThinkingBlock(hide: boolean): void {
 		if (this.#hideThinkingBlock === hide) return;
 		this.#hideThinkingBlock = hide;
+		this.#rebuildOnInvalidate = true;
 		this.#thinkingCollapsed.clear();
 		// Revealing hidden thinking must expose its text, not just the finished
 		// section's collapsed heading. Later per-section folds remain independent.
@@ -574,7 +602,9 @@ export class AssistantMessageComponent extends Container {
 	}
 
 	setProseOnlyThinking(proseOnly: boolean): void {
+		if (this.#proseOnlyThinking === proseOnly) return;
 		this.#proseOnlyThinking = proseOnly;
+		this.#rebuildOnInvalidate = true;
 	}
 
 	override dispose(): void {
@@ -1632,6 +1662,11 @@ export class AssistantMessageComponent extends Container {
 		this.#emergencyText = undefined;
 		this.#thinkingDots = undefined;
 		this.#hasTruncatableError = false;
+		// Prose children take the cached prose theme, so record the base it was
+		// derived from: a stale one must still trigger the next invalidate's rebuild.
+		this.#getProseTheme();
+		this.#builtWith = { epoch: getThemeEpoch(), markdown: this.#proseThemeBase!, color: this.#textColorTransform };
+		this.#rebuildOnInvalidate = false;
 
 		// Determine if we should capture Markdown instances for next fast path
 		const shouldCapture = this.#canFastPath(message);
