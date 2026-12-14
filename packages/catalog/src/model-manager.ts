@@ -256,7 +256,9 @@ export async function resolveProviderModels<TApi extends Api = Api, TModelsDevPa
 	const cacheHasUnresolvedHeaders = restoredCache.unresolvedModelIds.size > 0;
 	const dynamicModelsAuthoritative = options.dynamicModelsAuthoritative ?? false;
 	const cacheDropIds = options.dropCachedModelIdsOnStaticMismatch;
-	const staticCatalogFingerprint = fingerprintStaticModels(staticModels, dynamicModelsAuthoritative);
+	const staticCatalogFingerprint = options.staticModels
+		? fingerprintStaticModels(staticModels, dynamicModelsAuthoritative)
+		: fingerprintBundledModels(options.providerId as GeneratedProvider, dynamicModelsAuthoritative);
 	// Endpoint-migration policy is cache identity: adding an id must invalidate
 	// matching-static-catalog caches written by the prior resolver.
 	const staticFingerprint =
@@ -596,6 +598,23 @@ export function fingerprintStaticModels<TApi extends Api>(
 	if (dynamicModelsAuthoritative)
 		return `${MODEL_CACHE_FINGERPRINT_VERSION}:authoritative:${fingerprintStaticModels(models)}`;
 	return `${MODEL_CACHE_FINGERPRINT_VERSION}:${Bun.hash(JSON.stringify(models)).toString(36)}`;
+}
+
+const bundledFingerprints = new Map<string, string>();
+
+/**
+ * {@link fingerprintStaticModels} of one provider's bundled catalog, memoized
+ * per process: bundled rows are materialized once and never mutated, unlike
+ * caller-owned static slices, so their identity cannot change after load.
+ */
+export function fingerprintBundledModels(provider: GeneratedProvider, dynamicModelsAuthoritative = false): string {
+	const key = `${provider}\0${dynamicModelsAuthoritative}`;
+	let fingerprint = bundledFingerprints.get(key);
+	if (fingerprint === undefined) {
+		fingerprint = fingerprintStaticModels(getBundledModels(provider), dynamicModelsAuthoritative);
+		bundledFingerprints.set(key, fingerprint);
+	}
+	return fingerprint;
 }
 
 function mergeDynamicModel<TApi extends Api>(existingModel: Model<TApi>, dynamicModel: Model<TApi>): Model<TApi> {

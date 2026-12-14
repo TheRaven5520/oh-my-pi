@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The `NODE_EXTRA_CA_CERTS` fetch wrapper reuses one merged root-plus-extra CA list instead of rebuilding it for every request.
+
 ### Fixed
 
 - Retry hint parsing now recognizes gateway `retry in N s` messages, with or without `Please` and a space before the unit.

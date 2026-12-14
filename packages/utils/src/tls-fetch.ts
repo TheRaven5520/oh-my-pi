@@ -63,6 +63,12 @@ type ExtraCaFetch = FetchImpl & { [EXTRA_CA_FETCH_MARKER]?: true };
  */
 let cacheKey: string | undefined;
 let cacheValue: string | undefined;
+/**
+ * `[...tls.rootCertificates, extraCa]` for the last `extraCa` seen, so every
+ * request without its own CA list reuses one array instance instead of
+ * copying ~150 root PEMs per call.
+ */
+let rootsWithExtraCa: { extraCa: string; ca: string[] } | undefined;
 
 /**
  * Returns the PEM bytes referenced by `NODE_EXTRA_CA_CERTS`, or `undefined`
@@ -112,6 +118,7 @@ export function resolveExtraCa(): string | undefined {
 export function __resetExtraCaCache(): void {
 	cacheKey = undefined;
 	cacheValue = undefined;
+	rootsWithExtraCa = undefined;
 }
 
 /**
@@ -127,7 +134,10 @@ export function withExtraCaInit(init: RequestInit | undefined, extraCa: string):
 	const existingCa = existingTls?.ca;
 	let mergedCa: string[];
 	if (existingCa === undefined) {
-		mergedCa = [...tls.rootCertificates, extraCa];
+		if (rootsWithExtraCa?.extraCa !== extraCa) {
+			rootsWithExtraCa = { extraCa, ca: [...tls.rootCertificates, extraCa] };
+		}
+		mergedCa = rootsWithExtraCa.ca;
 	} else if (Array.isArray(existingCa)) {
 		mergedCa = [...existingCa, extraCa];
 	} else {

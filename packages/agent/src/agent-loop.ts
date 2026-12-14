@@ -40,6 +40,7 @@ import {
 	copyCursorExecResolved,
 	getStreamingPartialJson,
 	kCursorExecResolved,
+	kStreamingLastParseLen,
 } from "@oh-my-pi/pi-ai/utils/block-symbols";
 import { schemaDefinesProperty } from "@oh-my-pi/pi-ai/utils/schema/json-schema-validator";
 import { stamp } from "@oh-my-pi/pi-ai/utils/schema/stamps";
@@ -392,23 +393,58 @@ function snapshotAssistantContentBlock(block: AssistantContentBlock): AssistantC
 			return { ...block, block: cloneJsonTree(block.block) };
 		case "fallback":
 			return { ...block, from: { ...block.from }, to: { ...block.to } };
-		case "toolCall": {
-			const snap = {
-				...block,
-				// Providers mutate streaming arguments in place (owned-stream, GLM)
-				// as well as replacing them, so containers are always copied; the
-				// strings inside are immutable and shared, keeping the per-delta
-				// cost independent of the argument payload size.
-				arguments: cloneJsonTree(block.arguments),
-				providerMetadata: snapshotToolCallProviderMetadata(block.providerMetadata),
-			};
-			// Object spread copies enumerable symbols in Bun, but the Cursor
-			// exec-resolved marker is load-bearing for skip-on-dispatch — copy
-			// it explicitly so a projector/snapshot path cannot drop it.
-			copyCursorExecResolved(snap, block);
-			return snap;
-		}
+		case "toolCall":
+			// Providers mutate streaming arguments in place (owned-stream, GLM)
+			// as well as replacing them, so containers are always copied; the
+			// strings inside are immutable and shared, keeping the per-delta
+			// cost independent of the argument payload size.
+			return snapshotToolCallBlock(block, cloneJsonTree(block.arguments));
 	}
+}
+
+function snapshotToolCallBlock(block: AssistantToolCallBlock, args: AssistantToolCallBlock["arguments"]) {
+	const snap: AssistantToolCallBlock = {
+		...block,
+		arguments: args,
+		providerMetadata: snapshotToolCallProviderMetadata(block.providerMetadata),
+	};
+	// Object spread copies enumerable symbols in Bun, but the Cursor
+	// exec-resolved marker is load-bearing for skip-on-dispatch — copy
+	// it explicitly so a projector/snapshot path cannot drop it.
+	copyCursorExecResolved(snap, block);
+	return snap;
+}
+
+/** The last `message_update` argument clone of a live tool-call block, and what it was cloned from. */
+interface StreamingArgumentsSnapshot {
+	source: AssistantToolCallBlock["arguments"];
+	parseLen: number;
+	clone: AssistantToolCallBlock["arguments"];
+}
+
+const streamingArgumentsSnapshots = new WeakMap<AssistantToolCallBlock, StreamingArgumentsSnapshot>();
+
+/**
+ * {@link snapshotAssistantContentBlock} for an open block in a `message_update`
+ * snapshot. A throttled-parse tool call (one carrying `kStreamingLastParseLen`)
+ * only replaces `arguments` at geometric re-parse points and never mutates
+ * them in place, so while the live `arguments` object and its parse length
+ * are unchanged the previous delta's clone is reused instead of re-copying the
+ * same container tree. Blocks without that marker (owned-stream, GLM, which
+ * mutate in place) are always re-cloned. Reuse shares the clone across
+ * `message_update` snapshots, which consumers already treat as read-only.
+ */
+function snapshotStreamingContentBlock(block: AssistantContentBlock): AssistantContentBlock {
+	if (block.type !== "toolCall") return snapshotAssistantContentBlock(block);
+	const parseLen = kStreamingLastParseLen in block ? block[kStreamingLastParseLen] : undefined;
+	if (typeof parseLen !== "number") return snapshotAssistantContentBlock(block);
+	const cached = streamingArgumentsSnapshots.get(block);
+	if (cached && cached.source === block.arguments && cached.parseLen === parseLen) {
+		return snapshotToolCallBlock(block, cached.clone);
+	}
+	const clone = cloneJsonTree(block.arguments);
+	streamingArgumentsSnapshots.set(block, { source: block.arguments, parseLen, clone });
+	return snapshotToolCallBlock(block, clone);
 }
 
 function snapshotAssistantMessage(message: AssistantMessage): AssistantMessage {
@@ -460,14 +496,14 @@ function snapshotAssistantMessageIncremental(
 	// previous snapshot. Finalized blocks keep their existing snapshot clone.
 	const content = prevContent.slice();
 	for (let i = prevLen; i < liveContent.length; i++) {
-		content.push(snapshotAssistantContentBlock(liveContent[i]!));
+		content.push(snapshotStreamingContentBlock(liveContent[i]!));
 	}
 	if (changedIndex >= 0 && changedIndex < prevLen && changedIndex < liveContent.length) {
-		content[changedIndex] = snapshotAssistantContentBlock(liveContent[changedIndex]!);
+		content[changedIndex] = snapshotStreamingContentBlock(liveContent[changedIndex]!);
 	}
 	for (const openIndex of openBlocks) {
 		if (openIndex !== changedIndex && openIndex >= 0 && openIndex < prevLen && openIndex < liveContent.length) {
-			content[openIndex] = snapshotAssistantContentBlock(liveContent[openIndex]!);
+			content[openIndex] = snapshotStreamingContentBlock(liveContent[openIndex]!);
 		}
 	}
 	return {

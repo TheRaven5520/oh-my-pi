@@ -9,6 +9,13 @@
 - Added an optional `redeemRequestId` to `AuthStorage.redeemResetCredit`, forwarded to `consumeCodexResetCredit` as the provider idempotency key, so an HTTP caller retrying a redeem cannot spend a second credit
 - Added `compat.supportsFastMode` for `anthropic-messages` models: an Anthropic-compatible gateway that sets it gets `/fast` (the `priority` Anthropic tier) as `speed: "fast"` plus the `fast-mode-2026-02-01` beta, exactly like the direct `anthropic` provider, including the one-shot retry without `speed` when the gateway rejects it and the ⚡ status indicator. Previously `/fast` reported "Fast mode enabled." on such gateways but sent nothing.
 
+### Changed
+
+- SpriliCred's `sprilicred-anthropic` (Claude over the Messages API) and `sprilicred-openai` (GPT/o-series over the Responses API) streams skip leaked-thinking healing, like the official Anthropic and OpenAI endpoints, since those upstreams return structured thinking. Other models under those provider ids and every other `sprilicred-*` provider (OpenRouter relay, DeepSeek) are still healed.
+- Leaked-thinking healing streams a long line inside a fenced code block as it arrives instead of holding it until its newline, and no longer rescans that line on every chunk (a 200 KB line in 20-character chunks: ~120–170 ms → ~1–3 ms).
+- Outbound credential redaction (`secrets.enabled`) reuses its result for unchanged history blocks and copies a tool-call argument tree only along the paths it redacts.
+- Apple Foundation Models tool-call streaming re-parses partial arguments on the same throttled schedule as the other providers instead of on every delta.
+
 ### Removed
 
 - Removed client-requested cross-model substitution on Anthropic: `AnthropicOptions.fallbacks` / `SimpleStreamOptions.fallbacks` and the `server-side-fallback-2026-06-01` beta, `StreamOptions.fallbackCreditRedemption`, `AssistantMessage.fallbackCreditHandle`, the `fallback-credit-2026-06-01` beta, the `fallback_credit_token` request field, and Factory Droid's refusal `fallbacks` chain. A model handoff the server performs on its own is still recorded: the `fallback` content block and `usage.iterations` promote the served model and per-iteration pricing, and the block stays in persisted history but is never replayed on the wire.
