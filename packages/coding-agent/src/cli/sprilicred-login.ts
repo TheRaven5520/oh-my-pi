@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type * as readline from "node:readline";
 import { getAuthBrokerTokenFilePath } from "@oh-my-pi/pi-ai/auth-broker/discover";
-import { getAgentDir, isRecord } from "@oh-my-pi/pi-utils";
+import { getAgentDir, isRecord, shellQuote } from "@oh-my-pi/pi-utils";
 import { YAML } from "bun";
 import {
 	cfgAuthBrokerToken,
@@ -17,7 +17,6 @@ import {
 } from "../config/model-settings";
 import type { Settings } from "../config/settings";
 import { type ListingRow, listingEntryFields, listingEntryName } from "../config/sprilicred-listing";
-import { quotePosixPath } from "../ssh/utils";
 import { promptLine } from "./oauth-terminal";
 
 const DEFAULT_URL = "https://sprilicred.taila2d385.ts.net";
@@ -460,7 +459,7 @@ async function writeModels(
 
 	const original = (existing.providers ?? {}) as Record<string, any>;
 	const providers = { ...original };
-	const tokenCommand = `!cat ${quotePosixPath(paths.tokenPath)}`;
+	const tokenCommand = `!cat ${shellQuote(paths.tokenPath)}`;
 	const statePath = path.join(paths.home, MODEL_STATE);
 	const state = (await readJson(statePath, {})) as ModelState;
 	const previousOpenai = new Map(
