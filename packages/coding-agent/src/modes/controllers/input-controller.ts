@@ -3162,19 +3162,21 @@ export class InputController {
 		this.ctx.toolDisplayState = state;
 		this.ctx.toolOutputExpanded = state === "verbose";
 		cfgDisplayToolState.set(this.ctx.settings, state);
+		for (const child of this.ctx.pendingMessagesContainer.children) applyToolDisplayState(child, state);
 		for (const root of [this.ctx.chatContainer, this.ctx.pendingMessagesContainer]) {
 			for (const child of root.children) {
-				applyToolDisplayState(child, state);
 				if (isExpandable(child)) child.setExpanded(state === "verbose");
 				if (child instanceof AssistantMessageComponent) child.setToolResultImagesVisible(state === "verbose");
 			}
 		}
+		// Applies the state to every transcript block and forgets their emitted
+		// stable rows (the paired refresh re-presents them).
 		this.ctx.chatContainer.setToolDisplayState(state);
 		this.ctx.syncWorkingPulse();
 		if (state !== "verbose") this.ctx.ui.clearInlineImages();
-		// Rebuild retired history, retaining the editor, focus and mounted components.
+		// Re-present retired history, retaining the editor, focus and mounted components.
 		this.ctx.chatContainer.resetStableEmission();
-		this.ctx.ui.resetDisplay();
+		this.ctx.ui.refreshHistory();
 		this.ctx.showStatus(`Tool display: ${state}`);
 	}
 
@@ -3197,14 +3199,14 @@ export class InputController {
 			this.ctx.streamingComponent.updateContent(this.ctx.streamingMessage);
 		}
 
-		// This is an explicit user display gesture: rebuild native history so the
-		// visibility change also applies to rows already retired from the viewport.
-		// Append-only thinking heads emitted their stable rows to scrollback while
-		// streaming (visible); forget that emission ledger so the paired scrollback
-		// clear re-renders them under the new visibility instead of replaying the
+		// This is an explicit user display gesture: re-present native history so
+		// the visibility change also applies to rows already retired from the
+		// viewport. Append-only thinking heads emitted their stable rows while
+		// streaming (visible); forget that emission ledger so the refresh
+		// re-renders them under the new visibility instead of replaying the
 		// captured reasoning (#10177).
 		this.ctx.chatContainer.resetStableEmission();
-		this.ctx.ui.resetDisplay();
+		this.ctx.ui.refreshHistory();
 
 		this.ctx.showStatus(`Thinking blocks: ${this.ctx.hideThinkingBlock ? "hidden" : "visible"}`);
 	}

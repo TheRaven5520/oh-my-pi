@@ -179,6 +179,7 @@ async function createContext() {
 		ui: {
 			requestRender,
 			resetDisplay,
+			refreshHistory: vi.fn(),
 			clearInlineImages,
 			addInputListener,
 			addStartListener,

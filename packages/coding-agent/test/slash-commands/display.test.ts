@@ -18,7 +18,7 @@ function fixture() {
 		settings,
 		hideThinkingBlock: true,
 		hasDisplayableThinkingContent: true,
-		ui: { resetDisplay: vi.fn() },
+		ui: { refreshHistory: vi.fn() },
 	});
 	const input = new InputController(ctx);
 	ctx.toggleThinkingBlockVisibility = () => input.toggleThinkingBlockVisibility();
@@ -83,5 +83,4 @@ describe("thinking display commands", () => {
 		await f.run("/thinking on");
 		expect(f.render()).toContain("Retained reasoning");
 	});
-
 });

@@ -294,6 +294,7 @@ export class Composer implements TerminalFrameProvider, NativeSurfaceProvider {
 	#retiredHeaderRows: readonly string[] | undefined;
 	/** Click spans of the last `renderFrame` viewport, in viewport coordinates. */
 	#lastClickSpans: ViewportClickSpan[] = [];
+	#clickOwnerIndex: { spans: readonly ViewportClickSpan[]; owners: (object | undefined)[] } | undefined;
 	/** Tool-block ids and whether their top rows were retired from the mutable viewport. */
 	#toolClickTargets = new Map<string, { target: { toggleClickExpansion(): boolean }; retired: boolean }>();
 	// Hard-row prefix currently above the native viewport. The first resize
@@ -618,9 +619,12 @@ export class Composer implements TerminalFrameProvider, NativeSurfaceProvider {
 		this.#browseAnchor = undefined;
 		this.#browseDelta = 0;
 		this.#browseTranscript = undefined;
-		const rebuild = replaced || this.#browseHistoryChanged || !this.ui.canRestoreBorrowedViewport();
+		const changed = this.#browseHistoryChanged;
 		this.#browseHistoryChanged = false;
-		if (rebuild) this.ui.resetDisplay();
+		// A replaced transcript or lost borrowed rows need the full rebuild; a
+		// toggled block needs only the screen rewritten.
+		if (replaced || !this.ui.canRestoreBorrowedViewport()) this.ui.resetDisplay();
+		else if (changed) this.ui.refreshHistory();
 	}
 
 	#renderBrowseFrame(
@@ -838,9 +842,24 @@ export class Composer implements TerminalFrameProvider, NativeSurfaceProvider {
 		return undefined;
 	}
 
-	/** Owner identity for the accepted mutable row, without a render-ephemeral id lookup. */
+	/**
+	 * Owner identity for the accepted mutable row, without a render-ephemeral id
+	 * lookup. The terminal asks once per row per frame, so the spans are indexed
+	 * by row once per published span list (first containing span wins).
+	 */
 	viewportHistoryOwner(index: number): object | undefined {
-		return this.#lastClickSpans.find(span => index >= span.start && index < span.end)?.owner;
+		const spans = this.#lastClickSpans;
+		let rowOwners = this.#clickOwnerIndex;
+		if (rowOwners?.spans !== spans) {
+			const owners: (object | undefined)[] = [];
+			for (const span of spans) {
+				for (let row = Math.max(0, span.start); row < span.end; row++) {
+					if (!(row in owners)) owners[row] = span.owner;
+				}
+			}
+			rowOwners = this.#clickOwnerIndex = { spans, owners };
+		}
+		return rowOwners.owners[index];
 	}
 
 	isHistoryTool(owner: object): boolean {
@@ -857,7 +876,7 @@ export class Composer implements TerminalFrameProvider, NativeSurfaceProvider {
 		if (this.#browsing) {
 			this.#browseHistoryChanged = true;
 			this.ui.requestRender();
-		} else this.ui.resetDisplay();
+		} else this.ui.refreshHistory();
 		return true;
 	}
 
@@ -891,7 +910,7 @@ export class Composer implements TerminalFrameProvider, NativeSurfaceProvider {
 					const first = root.children[0];
 					return first !== undefined && !root.canRemoveBlock(first);
 				}));
-		if (entry.retired || refillHistory) this.ui.resetDisplay();
+		if (entry.retired || refillHistory) this.ui.refreshHistory();
 		else this.ui.requestRender(true);
 		return true;
 	}

@@ -16,7 +16,7 @@ describe("InputController tool display state", () => {
 	it("cycles hidden, claude, verbose and persists each state without changing thinking", () => {
 		const expandable = { setExpanded: vi.fn() };
 		const pending = { setExpanded: vi.fn() };
-		const resetDisplay = vi.fn();
+		const refreshHistory = vi.fn();
 		const ctx = {
 			toolDisplayState: "hidden",
 			syncWorkingPulse: vi.fn(),
@@ -25,7 +25,7 @@ describe("InputController tool display state", () => {
 			settings: Settings.isolated(),
 			chatContainer: { children: [expandable], setToolDisplayState: vi.fn(), resetStableEmission: vi.fn() },
 			pendingMessagesContainer: { children: [pending] },
-			ui: { resetDisplay, clearInlineImages: vi.fn() },
+			ui: { refreshHistory, clearInlineImages: vi.fn() },
 			showStatus: vi.fn(),
 		} as unknown as InteractiveModeContext;
 		const controller = new InputController(ctx);
@@ -38,7 +38,7 @@ describe("InputController tool display state", () => {
 			expect(pending.setExpanded).toHaveBeenLastCalledWith(state === "verbose");
 			expect(ctx.hideThinkingBlock).toBe(true);
 		}
-		expect(resetDisplay).toHaveBeenCalledTimes(3);
+		expect(refreshHistory).toHaveBeenCalledTimes(3);
 	});
 });
 
@@ -89,7 +89,6 @@ describe("global tool expansion history refill", () => {
 			await scheduler.settle(terminal);
 			const initialViewport = terminal.getViewport();
 			const initialBuffer = terminal.getScrollBuffer();
-			const initialPosition = terminal.getBufferPosition();
 			for (let cycle = 0; cycle < 2; cycle++) {
 				controller.setToolDisplayState("verbose");
 				await scheduler.settle(terminal);
@@ -97,13 +96,15 @@ describe("global tool expansion history refill", () => {
 				expect(transcript.canRemoveBlock(prompt)).toBe(false);
 				controller.setToolDisplayState("claude");
 				await scheduler.settle(terminal);
+				// No gap and nothing stored twice: native scrollback stays the
+				// original prefix; the screen top may repeat its tail.
 				expect(terminal.getViewport()).toEqual(initialViewport);
-				expect(terminal.getScrollBuffer()).toEqual(initialBuffer);
-				expect(terminal.getBufferPosition()).toEqual(initialPosition);
+				const { baseY } = terminal.getBufferPosition();
+				const collapsed = terminal.getScrollBuffer();
+				expect(collapsed.slice(0, baseY)).toEqual(initialBuffer.slice(0, baseY));
 				composer.ui.requestRender();
 				await scheduler.settle(terminal);
-				expect(terminal.getViewport()).toEqual(initialViewport);
-				expect(terminal.getScrollBuffer()).toEqual(initialBuffer);
+				expect(terminal.getScrollBuffer()).toEqual(collapsed);
 			}
 		} finally {
 			composer.stop();
@@ -123,7 +124,7 @@ describe("InputController tool activity visibility", () => {
 		const rebuildChatFromMessages = vi.fn();
 		const settings = Settings.isolated();
 		const clearInlineImages = vi.fn();
-		const resetDisplay = vi.fn();
+		const refreshHistory = vi.fn();
 		const showStatus = vi.fn();
 		const setToolDisplayState = vi.fn();
 		const ctx = {
@@ -135,7 +136,7 @@ describe("InputController tool activity visibility", () => {
 			pendingMessagesContainer: new Container(),
 			rebuildChatFromMessages,
 			showStatus,
-			ui: { clearInlineImages, resetDisplay },
+			ui: { clearInlineImages, refreshHistory },
 		};
 		const controller = new InputController(ctx as unknown as InteractiveModeContext) as unknown as InputController & {
 			toggleToolActivityVisibility(): void;
@@ -150,8 +151,8 @@ describe("InputController tool activity visibility", () => {
 		expect(addChild).not.toHaveBeenCalled();
 		expect(rebuildChatFromMessages).not.toHaveBeenCalled();
 		expect(clearInlineImages).toHaveBeenCalledTimes(1);
-		expect(resetDisplay).toHaveBeenCalledTimes(1);
-		expect(clearInlineImages.mock.invocationCallOrder[0]).toBeLessThan(resetDisplay.mock.invocationCallOrder[0]);
+		expect(refreshHistory).toHaveBeenCalledTimes(1);
+		expect(clearInlineImages.mock.invocationCallOrder[0]).toBeLessThan(refreshHistory.mock.invocationCallOrder[0]);
 		expect(showStatus).toHaveBeenLastCalledWith("Tool display: hidden");
 		expect(setToolResultImagesVisible).toHaveBeenLastCalledWith(false);
 		expect(setToolDisplayState).toHaveBeenLastCalledWith("hidden");
@@ -166,7 +167,7 @@ describe("InputController tool activity visibility", () => {
 		expect(addChild).not.toHaveBeenCalled();
 		expect(rebuildChatFromMessages).not.toHaveBeenCalled();
 		expect(clearInlineImages).toHaveBeenCalledTimes(2);
-		expect(resetDisplay).toHaveBeenCalledTimes(2);
+		expect(refreshHistory).toHaveBeenCalledTimes(2);
 		expect(showStatus).toHaveBeenLastCalledWith("Tool display: claude");
 		expect(setToolResultImagesVisible).toHaveBeenLastCalledWith(false);
 		expect(setToolDisplayState).toHaveBeenLastCalledWith("claude");

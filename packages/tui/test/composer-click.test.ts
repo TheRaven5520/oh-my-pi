@@ -201,12 +201,6 @@ describe("composer tool clicks on clipped and retired rows", () => {
 		composer.setRuntimeChildren([transcript, editor]);
 		composer.start({ playWelcomeIntro: false });
 		await scheduler.settle(terminal);
-		let resets = 0;
-		const resetDisplay = composer.ui.resetDisplay.bind(composer.ui);
-		composer.ui.resetDisplay = () => {
-			resets++;
-			resetDisplay();
-		};
 		/** Click-handler hit-test: screen row to mutable-viewport index, negative above it. */
 		const toolAt = (screenRow: number) =>
 			composer.viewportClickToolId(screenRow - composer.ui.getMutableViewport().top);
@@ -215,7 +209,7 @@ describe("composer tool clicks on clipped and retired rows", () => {
 				.getViewport()
 				.map((line, row) => (line.includes(text) ? row : -1))
 				.filter(row => row >= 0);
-		return { terminal, scheduler, composer, transcript, resets: () => resets, toolAt, rowsMatching };
+		return { terminal, scheduler, composer, transcript, toolAt, rowsMatching };
 	}
 
 	it("toggles a running block whose header is clipped above the viewport", async () => {
@@ -239,9 +233,8 @@ describe("composer tool clicks on clipped and retired rows", () => {
 			await h.scheduler.settle(h.terminal);
 			expect(tool.expanded).toBe(false);
 			expect(h.terminal.getViewport()).toEqual(initial);
-			// The tool stays live, but expansion retired the preceding prompt.
-			// Replay that prefix instead of hiding it behind synthetic padding.
-			expect(h.resets()).toBe(1);
+			// The tool stays live, but expansion retired the preceding prompt:
+			// it comes back above the collapsed card instead of a blank gap.
 			expect(h.terminal.getBufferPosition()).toEqual({ baseY: 0, viewportY: 0 });
 			const buffer = h.terminal.getScrollBuffer();
 			expect(buffer.filter(line => line.includes("live line"))).toEqual([]);
@@ -293,16 +286,17 @@ describe("composer tool clicks on clipped and retired rows", () => {
 		try {
 			const initialBuffer = h.terminal.getScrollBuffer();
 			const initialViewport = h.terminal.getViewport();
-			const initialPosition = h.terminal.getBufferPosition();
-			expect(initialPosition.baseY).toBeGreaterThan(0);
+			expect(h.terminal.getBufferPosition().baseY).toBeGreaterThan(0);
 			const earlier = Array.from({ length: 100 }, (_, row) => `earlier unique row ${row}`);
 			const assertEarlierRows = () => {
-				expect(
-					h.terminal
-						.getScrollBuffer()
-						.map(row => row.trimEnd())
-						.filter(row => row.startsWith("earlier unique row ")),
-				).toEqual(earlier);
+				// Native scrollback stores each earlier row once, in order; a
+				// collapse may refill the screen top with copies of its tail, which
+				// stay on screen and are never pushed into scrollback again.
+				const { baseY } = h.terminal.getBufferPosition();
+				const all = h.terminal.getScrollBuffer().map(row => row.trimEnd());
+				const stored = all.slice(0, baseY).filter(row => row.startsWith("earlier unique row "));
+				expect(stored).toEqual(earlier.slice(0, stored.length));
+				expect([...new Set(all.filter(row => row.startsWith("earlier unique row ")))]).toEqual(earlier);
 				h.terminal.scrollLines(-10_000);
 				expect(h.terminal.getBufferPosition().viewportY).toBe(0);
 				expect(h.terminal.getViewport()[0]?.trimEnd()).toBe(earlier[0]);
@@ -320,15 +314,16 @@ describe("composer tool clicks on clipped and retired rows", () => {
 				expect(h.toolAt(expandedRow)).toBe("history-card");
 				expect(h.composer.toggleViewportTool("history-card")).toBe(true);
 				await h.scheduler.settle(h.terminal);
-				// No accumulated blank tail, no lost prefix, no duplicate history.
-				expect(h.terminal.getScrollBuffer()).toEqual(initialBuffer);
+				// No blank gap, no lost prefix, nothing stored twice.
 				expect(h.terminal.getViewport()).toEqual(initialViewport);
-				expect(h.terminal.getBufferPosition()).toEqual(initialPosition);
+				const { baseY } = h.terminal.getBufferPosition();
+				const collapsed = h.terminal.getScrollBuffer();
+				expect(collapsed.slice(0, baseY)).toEqual(initialBuffer.slice(0, baseY));
 				assertEarlierRows();
 				// A later ordinary paint must not reinstate the expanded height.
 				h.composer.ui.requestRender();
 				await h.scheduler.settle(h.terminal);
-				expect(h.terminal.getScrollBuffer()).toEqual(initialBuffer);
+				expect(h.terminal.getScrollBuffer()).toEqual(collapsed);
 			}
 		} finally {
 			h.composer.stop();
@@ -356,8 +351,6 @@ describe("composer tool clicks on clipped and retired rows", () => {
 			expect(h.composer.toggleViewportTool("done")).toBe(true);
 			await h.scheduler.settle(h.terminal);
 			expect(tool.expanded).toBe(false);
-			// The retired rows sit in native history, so the toggle replays it.
-			expect(h.resets()).toBe(1);
 			const buffer = h.terminal.getScrollBuffer();
 			expect(buffer.filter(line => line.includes("done line"))).toEqual([]);
 			expect(buffer.filter(line => line.includes("done header"))).toHaveLength(1);
@@ -393,12 +386,7 @@ describe("composer tool clicks on clipped and retired rows", () => {
 		composer.start({ playWelcomeIntro: false });
 		try {
 			await scheduler.settle(terminal);
-			let resets = 0;
 			const resetDisplay = composer.ui.resetDisplay.bind(composer.ui);
-			composer.ui.resetDisplay = () => {
-				resets++;
-				resetDisplay();
-			};
 			// Paint listeners swallow throws, so the replay frame is sampled here
 			// and asserted after it settles.
 			const seen: Record<string, unknown> = {};
@@ -450,8 +438,7 @@ describe("composer tool clicks on clipped and retired rows", () => {
 			stopClick();
 			expect(toggled).toBe(true);
 			expect(tool.expanded).toBe(false);
-			// The row was history, so the toggle replays instead of repainting.
-			expect(resets).toBe(1);
+			// The row was history: the toggle re-presents it rather than repainting.
 			const buffer = terminal.getScrollBuffer();
 			expect(buffer.filter(line => line.includes("done line"))).toEqual([]);
 			expect(buffer.filter(line => line.includes("done hidden 30"))).toHaveLength(1);
@@ -471,7 +458,6 @@ describe("composer tool clicks on clipped and retired rows", () => {
 			expect(h.composer.toggleHistoryOwner(tool)).toBe(true);
 			await h.scheduler.settle(h.terminal);
 			expect(h.terminal.getScrollBuffer().filter(line => line.includes("snapshot line"))).toHaveLength(8);
-			expect(h.resets()).toBe(1);
 		} finally {
 			h.composer.stop();
 		}

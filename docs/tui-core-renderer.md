@@ -112,6 +112,19 @@ session replacement may clear terminal history and repaint the current product
 state because the user action establishes a new display boundary. Ordinary
 renders never clear history.
 
+Presentation changes to committed blocks (expanding or collapsing a tool card,
+Ctrl+O, the thinking toggle, leaving wheel browsing after a toggle) use
+`refreshHistory()` instead. The TUI keeps a content hash of every accepted
+history row; when the replayed ledger leaves every row already in native
+scrollback unchanged, it rewrites only the physical screen, scrolling any
+growth into scrollback in order. A shorter result refills the top of the
+screen from the ledger rather than leaving a gap; those refilled rows repeat
+the end of scrollback, so a later push deletes them (DL) instead of scrolling
+them into scrollback again. A change that reaches scrollback, an unknown
+screen-to-scrollback correspondence (after a resize re-anchor or a width
+change), or a ledger that fits on one screen falls back to the destructive
+replay in the same frame.
+
 A resize invalidates viewport geometry and repaints the viewport at the new
 width and height. After a settled resize, `ResizeScrollbackMode` selects
 how retained history is handled (including cleanup of live rows a height

@@ -450,9 +450,10 @@ export class TranscriptContainer extends Container {
 	 * changed presentation (e.g. a thinking-visibility toggle) to rows that were
 	 * already emitted as stable heads while streaming (#10177).
 	 *
-	 * Callers MUST pair this with a scrollback-clearing {@link resetDisplay}: the
-	 * emitted rows it forgets still sit in native history until that clear
-	 * rewrites them, so unpaired use would duplicate them on the next retirement.
+	 * Callers MUST pair this with a history re-presentation ({@link TUI.refreshHistory}
+	 * or {@link TUI.resetDisplay}): the emitted rows it forgets still sit on screen or
+	 * in native history until that replay rewrites them, so unpaired use would
+	 * duplicate them on the next retirement.
 	 */
 	resetStableEmission(): void {
 		this.#syncEntries();

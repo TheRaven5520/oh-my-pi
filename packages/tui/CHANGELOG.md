@@ -12,8 +12,11 @@
 - Optional theme color `mdBold` colors inline Markdown `**bold**` text; `dark-claude` sets it to its light lavender. Themes without it keep bold in the surrounding text color. `MarkdownTheme` gains an optional `strong` hook for inline strong text, falling back to `bold`.
 - `omp central --focus` keeps a repeated message (e.g. a second "ok") marked queued until its own copy reaches the chat, matched by text and a timestamp no earlier than 15 s before the send, each sent turn clearing one queued echo.
 - Central focus mode (`CentralFocusOptions`): a single-chat view that renders only assistant reply text through the normal transcript builder, keeps Central's question forms, and adds a prefixed composer with local slash commands. It keeps the last view and draft and shows `not responding; retrying` while the chat does not answer, is unlisted, or is restarting.
+- `TUI.refreshHistory()` re-presents committed history after an in-place presentation change, rewriting only the physical screen when nothing in native scrollback changed and falling back to the full `resetDisplay()` replay otherwise.
 
 ### Fixed
+- Expanding or collapsing a tool card (click, native scrollback click, or after wheel browsing), Ctrl+O and the thinking toggle no longer clear scrollback and rewrite the whole transcript: only the screen is rewritten unless a changed row already sits in scrollback. A collapse refills the top of the screen from the transcript instead of leaving a gap; until new output pushes them away, those rows also appear just above the screen when scrolling the terminal's own scrollback.
+- The terminal's cell-size reply on every start or resume no longer re-renders every component when the size is unchanged, and clickable tool rows reuse last frame's link decoration and owner lookup instead of rebuilding them for every row every frame.
 - Typing `8)` or `8-)` (as in a numbered list) no longer turns into 😎; `B)` and `B-)` still do.
 - Scrolling back to the live chat repaints the borrowed screen rows and appends new output without rewriting unchanged transcript history.
 - Headings, table headers and other non-inline bold keep their own color under `mdBold`; `dark-claude` headings had turned lavender instead of `mdHeading`.

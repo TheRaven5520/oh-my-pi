@@ -35,6 +35,7 @@ import {
 	encodeKittyDeleteAllImages,
 	encodeKittyDeleteImage,
 	encodeKittyPlacementLine,
+	getCellDimensions,
 	ImageProtocol,
 	isImageProtocolForced,
 	isInsideHerdr,
@@ -73,6 +74,12 @@ export const SEGMENT_RESET = "\x1b[0m";
 const LINE_TERMINATOR = "\x1b[0m\x1b]8;;\x07";
 const ERASE_LINE = "\x1b[2K";
 const ERASE_TO_END_OF_LINE = "\x1b[K";
+
+/** Content identity of one history row: 32-bit xxHash in the low bits, length above (exact in a double). */
+function historyRowHash(row: string): number {
+	return Bun.hash.xxHash32(row) + Math.min(row.length, 0x1fffff) * 0x100000000;
+}
+
 // Keep the common short-row path out of native width/truncation. Longer rows
 // are fit by visible cells, not source code units, so zero-width-heavy prefixes
 // cannot hide visible suffix text that still belongs in the viewport.
@@ -827,7 +834,29 @@ export class TUI extends Container {
 	#browseOrigin?: { top: number; geometry: number; epoch: number };
 	#historyLimit = SCREEN_HISTORY_MIN_ROWS;
 	#historyEpoch = 0;
+	// Last frame's decorated viewport rows, keyed by the NativeToolLinks instance.
+	#toolLinkRows: {
+		links: NativeToolLinks | undefined;
+		rows: readonly { line: string; owner: object | undefined; out: string }[];
+	} = { links: undefined, rows: [] };
 	#historyOffset = 0;
+	// Content hash of every accepted history row, in ledger order, since the
+	// first paint or last destructive reset. Valid (`#ledgerAligned`) only while
+	// native scrollback ends with the ledger's prefix and the screen rows above
+	// the viewport are its tail (the first paint starts at row zero, so whatever
+	// scrollback held before stays above it): any width rewrap, resize
+	// re-anchor or appended duplicate copy breaks that until the next reset.
+	#ledgerHashes: number[] = [];
+	#ledgerAligned = true;
+	// Leading screen rows that repeat the last rows of native scrollback. An
+	// in-place replay that shortened the screen refills its top from the
+	// ledger instead of leaving a gap; those copies must never be scrolled
+	// into scrollback, so a later push deletes them (DL) instead.
+	#mirrorRows = 0;
+	// Set by refreshHistory(): the next replay batch may rewrite only the
+	// physical screen. Resolved per frame into `#inPlaceReplayBase`.
+	#inPlaceReplayRequested = false;
+	#inPlaceReplayBase: number | undefined;
 	#historyBridge: TmuxHistoryBridge | undefined;
 	#historyBridgeStarting = false;
 	#nativeToolLinks: NativeToolLinks | undefined;
@@ -1570,11 +1599,16 @@ export class TUI extends Container {
 			release();
 			return undefined;
 		}
-		const owners = this.#screenHistory.slice(
-			0,
-			Math.max(0, this.#screenHistory.length - (this.#browseOrigin?.top ?? 0)),
-		);
-		const screenTop = owners.length - this.#providerViewportTop;
+		// Native scrollback ends where the screen's history begins, except that
+		// the screen's leading mirror rows repeat its last rows.
+		const history = this.#screenHistory;
+		const browseTop = this.#browseOrigin?.top;
+		const scrollbackEnd = history.length - (browseTop ?? this.#providerViewportTop) + this.#mirrorRows;
+		const owners = history.slice(0, Math.max(0, scrollbackEnd));
+		const screenTop = browseTop === undefined ? scrollbackEnd : owners.length;
+		if (browseTop === undefined) {
+			owners.push(...history.slice(Math.max(0, history.length - this.#providerViewportTop)));
+		}
 		const viewport = this.getMutableViewport();
 		for (let row = this.#providerViewportTop; row < rows; row++) {
 			owners.push(
@@ -1940,6 +1974,10 @@ export class TUI extends Container {
 		}
 		this.terminal.hideCursor();
 		this.#forgetHardwareCursorState();
+		// The native surface owns the screen from here; row-paint ledgers end.
+		this.#ledgerHashes = [];
+		this.#ledgerAligned = false;
+		this.#mirrorRows = 0;
 	}
 
 	#nativeHost(): NativeHost {
@@ -2440,6 +2478,9 @@ export class TUI extends Container {
 		// Resolved geometry invalidates the replay offset with the old anchor;
 		// the forced repaint recomputes it (usually zero).
 		this.#providerViewportPadTop = 0;
+		// The anchor is re-derived, not known: in-place replays wait for a reset.
+		this.#ledgerAligned = false;
+		this.#mirrorRows = 0;
 		this.#forceViewportRepaintOnNextRender = true;
 		this.requestRender(true);
 	}
@@ -2824,6 +2865,29 @@ export class TUI extends Container {
 		this.#executeRender();
 	}
 
+	/**
+	 * Re-present committed history after an in-place presentation change (a
+	 * tool card expanded or collapsed, a display toggle) without rewriting the
+	 * whole transcript. When every changed row lies on the physical screen only
+	 * the screen is rewritten and native scrollback is kept; a change reaching
+	 * into scrollback falls back to the destructive {@link resetDisplay} replay
+	 * in the same frame. Callers must keep transcript retirement state: a
+	 * rebuilt or replaced transcript still needs resetDisplay.
+	 */
+	refreshHistory(): void {
+		if (this.#stopped) return;
+		const provider = this.#frameProvider;
+		if (!this.#ledgerAligned || this.#clearScrollbackOnNextRender || !provider?.beginHistoryReplay) {
+			this.resetDisplay();
+			return;
+		}
+		provider.beginHistoryReplay();
+		this.#inPlaceReplayRequested = true;
+		this.#prepareForcedRender(false);
+		this.#renderRequested = false;
+		this.#executeRender();
+	}
+
 	requestRender(force = false, options?: RenderRequestOptions): void {
 		if (force) {
 			this.#followTailOnNextRender ||= options?.followTail === true;
@@ -3121,6 +3185,9 @@ export class TUI extends Container {
 			return true;
 		}
 
+		const current = getCellDimensions();
+		// Sent on every start/resume: an unchanged size re-renders nothing.
+		if (current.widthPx === widthPx && current.heightPx === heightPx) return true;
 		setCellDimensions({ widthPx, heightPx });
 		// Invalidate all components so images re-render with correct dimensions.
 		this.invalidate();
@@ -3450,21 +3517,76 @@ export class TUI extends Container {
 		this.#debugNextWindowTop = 0;
 		let plan: TerminalFramePlan;
 		let viewport: string[];
-		do {
-			this.#imageBudget.beginPass();
-			plan = provider.renderFrame({ columns: width, rows: height });
-			viewport = Array.from(plan.viewport);
-			if (viewport.length > height) {
-				const message = `Frame provider returned ${viewport.length} rows for a ${height}-row viewport`;
-				if (Bun.env.NODE_ENV === "test" || Bun.env.NODE_ENV === "development") throw new Error(message);
-				logger.error("TUI layout contract violated", { rows: viewport.length, height });
-				viewport = viewport.slice(0, height);
+		for (;;) {
+			do {
+				this.#imageBudget.beginPass();
+				plan = provider.renderFrame({ columns: width, rows: height });
+				viewport = Array.from(plan.viewport);
+				if (viewport.length > height) {
+					const message = `Frame provider returned ${viewport.length} rows for a ${height}-row viewport`;
+					if (Bun.env.NODE_ENV === "test" || Bun.env.NODE_ENV === "development") throw new Error(message);
+					logger.error("TUI layout contract violated", { rows: viewport.length, height });
+					viewport = viewport.slice(0, height);
+				}
+				viewport = this.#compositeVisibleOverlays(viewport, width, height);
+			} while (this.#imageBudget.endPass());
+			this.#inPlaceReplayBase = undefined;
+			const history = plan.history;
+			if (
+				history?.kind !== "replay" ||
+				history.id <= this.#acceptedHistoryBatchId ||
+				!this.#inPlaceReplayRequested ||
+				this.#clearScrollbackOnNextRender
+			) {
+				break;
 			}
-			viewport = this.#compositeVisibleOverlays(viewport, width, height);
-		} while (this.#imageBudget.endPass());
+			this.#inPlaceReplayBase = this.#inPlaceReplayBaseFor(history.rows, viewport.length, width, height);
+			if (this.#inPlaceReplayBase !== undefined) break;
+			// A changed row is already in native scrollback: only the destructive
+			// replay can rewrite it. Kitty's reset deletes every image, so the
+			// pass must be composed again to re-register their transmits.
+			this.#clearScrollbackOnNextRender = true;
+			if (TERMINAL.imageProtocol !== ImageProtocol.Kitty) break;
+			this.#forgetTransmittedForPendingReset();
+		}
 		if (this.#maybeDeferGhosttyInitialImagePaint()) return;
 		this.#emitPlanFrame(width, height, viewport, plan.history, provider);
 	}
+
+	/**
+	 * First ledger index still on the physical screen, when the replayed ledger
+	 * `rows` keeps every row native scrollback already holds (so only the screen
+	 * needs rewriting); undefined when a change reaches scrollback, the
+	 * screen-to-ledger correspondence is unknown, or the whole ledger fits on
+	 * one screen (the full replay then writes no more and leaves no copies).
+	 */
+	#inPlaceReplayBaseFor(
+		rows: readonly string[],
+		viewportRows: number,
+		width: number,
+		height: number,
+	): number | undefined {
+		if (
+			!this.#ledgerAligned ||
+			!this.#hasEverRendered ||
+			width !== this.#previousWidth ||
+			height !== this.#previousHeight ||
+			rows.length + viewportRows <= height ||
+			this.#frameProvider?.isViewportBrowsing?.() === true
+		) {
+			return undefined;
+		}
+		const origin = this.#browseOrigin;
+		if (origin !== undefined && !this.canRestoreBorrowedViewport()) return undefined;
+		const hashes = this.#ledgerHashes;
+		const base = hashes.length - (origin?.top ?? this.#providerViewportTop) + this.#mirrorRows;
+		if (base < 0 || base > hashes.length || base > rows.length) return undefined;
+		for (let index = 0; index < base; index++) {
+			if (historyRowHash(rows[index]!) !== hashes[index]) return undefined;
+		}
+		return base;
+	}
+
 	/**
 	 * Re-offer finalized history once after a settled resize.
 	 *
@@ -3605,10 +3727,23 @@ export class TUI extends Container {
 				? this.#nativeToolLinks
 				: undefined;
 		if (toolLinks) {
+			// Rows rarely change between frames: reuse last frame's decoration for an
+			// identical row with the same owner instead of re-wrapping its links.
+			const previous = this.#toolLinkRows.links === toolLinks ? this.#toolLinkRows.rows : [];
+			const rows: { line: string; owner: object | undefined; out: string }[] = [];
 			viewport = viewportRows.map((line, index) => {
 				const owner = provider?.viewportHistoryOwner?.(index);
-				return owner && provider?.isHistoryTool?.(owner) ? toolLinks.decorate(line, owner) : line;
+				const cached = previous[index];
+				const out =
+					cached !== undefined && cached.line === line && cached.owner === owner
+						? cached.out
+						: owner && provider?.isHistoryTool?.(owner)
+							? toolLinks.decorate(line, owner)
+							: line;
+				rows.push({ line, owner, out });
+				return out;
 			});
+			this.#toolLinkRows = { links: toolLinks, rows };
 		}
 		this.#imageBudget.limitResidentImages();
 		const history = offered !== undefined && offered.id > this.#acceptedHistoryBatchId ? offered : undefined;
@@ -3649,6 +3784,9 @@ export class TUI extends Container {
 			});
 		}
 		const acceptedRows = historyRows;
+		// Resolved by #renderProviderFrame for this exact batch; never outlives it.
+		const inPlaceBase = history?.kind === "replay" ? this.#inPlaceReplayBase : undefined;
+		this.#inPlaceReplayBase = undefined;
 		let restorePrefix = "";
 		if (provider?.isViewportBrowsing?.()) {
 			if (!this.#browseOrigin) {
@@ -3664,7 +3802,12 @@ export class TUI extends Container {
 			}
 		} else if (this.#browseOrigin) {
 			const { top } = this.#browseOrigin;
-			if (top > 0 && !this.#clearScrollbackOnNextRender && this.canRestoreBorrowedViewport()) {
+			if (
+				top > 0 &&
+				!this.#clearScrollbackOnNextRender &&
+				inPlaceBase === undefined &&
+				this.canRestoreBorrowedViewport()
+			) {
 				const prefix = this.#prepareLinesArray(this.#historyTail.slice(-top), width, this.#providerPreparedRows);
 				for (let i = 0; i < top; i++) {
 					if (
@@ -3676,25 +3819,48 @@ export class TUI extends Container {
 				this.#providerViewportTop = top;
 				this.#providerWindow = this.#providerWindow.slice(top);
 				this.#providerPreparedRows = this.#providerPreparedRows.slice(top);
+			} else if (inPlaceBase !== undefined) {
+				// The in-place replay below rewrites every borrowed row from the ledger.
+				this.#providerViewportTop = top;
 			}
 			this.#browseOrigin = undefined;
 		}
 		let replayViewportRows = 0;
-		let replayPrependedBlanks = 0;
+		let viewportPadTop = 0;
+		// Ledger index written at screen row zero by an in-place replay.
+		let inPlaceStart = 0;
 		if (history?.kind === "replay") {
-			// Only make room for real history. Filling the rest of a short frame
-			// with synthetic rows retains the expanded height after a collapse.
-			replayPrependedBlanks = Math.min(historyRows.length, Math.max(0, height - viewport.length));
-			if (replayPrependedBlanks > 0) viewport = [...Array<string>(replayPrependedBlanks).fill(""), ...viewport];
 			let leadingBlankRows = 0;
 			while (leadingBlankRows < viewport.length && !/\S/.test(viewport[leadingBlankRows]!)) {
 				leadingBlankRows++;
 			}
-			const moved = Math.min(historyRows.length, leadingBlankRows);
-			replayViewportRows = moved;
-			if (moved > 0) {
-				viewport = [...historyRows.slice(historyRows.length - moved), ...viewport.slice(moved)];
-				historyRows = historyRows.slice(0, historyRows.length - moved);
+			if (inPlaceBase !== undefined) {
+				// Only the physical screen is rewritten: from the first ledger row the
+				// final screen shows, or from the first row past native scrollback when
+				// the new content overflows the screen (those rows scroll into it, in
+				// order, after the screen has been rewritten). A shorter screen is
+				// refilled from ledger rows scrollback already holds instead of a gap;
+				// #mirrorRows keeps those copies out of later pushes. Leading blank
+				// viewport rows give way to history exactly as in a full replay.
+				viewportPadTop = Math.min(leadingBlankRows, Math.max(0, historyRows.length + viewport.length - height));
+				if (viewportPadTop > 0) viewport = viewport.slice(viewportPadTop);
+				const screenTop = Math.max(0, historyRows.length + viewport.length - height);
+				inPlaceStart = Math.min(screenTop, inPlaceBase);
+				historyRows = historyRows.slice(inPlaceStart);
+			} else {
+				// Only make room for real history. Filling the rest of a short frame
+				// with synthetic rows retains the expanded height after a collapse.
+				const prependedBlanks = Math.min(historyRows.length, Math.max(0, height - viewport.length));
+				const moved = Math.min(historyRows.length, prependedBlanks + leadingBlankRows);
+				replayViewportRows = moved;
+				viewportPadTop = moved - prependedBlanks;
+				if (moved > 0) {
+					viewport = [
+						...historyRows.slice(historyRows.length - moved),
+						...viewport.slice(moved - prependedBlanks),
+					];
+					historyRows = historyRows.slice(0, historyRows.length - moved);
+				}
 			}
 		}
 		// History first: it reuses the previous viewport's rows by content, and
@@ -3713,20 +3879,47 @@ export class TUI extends Container {
 			this.#providerWindow = [];
 			this.#providerPreparedRows = [];
 		}
-		if (destructiveReset || (this.#hasEverRendered && this.#previousWidth !== width)) {
-			// Erased, or rewrapped by the terminal at the new width: either way the
-			// rows above the viewport no longer line up with what was written.
+		if (destructiveReset || (this.#hasEverRendered && this.#previousWidth !== width) || inPlaceBase !== undefined) {
+			// Erased, rewrapped by the terminal at the new width, or re-presented
+			// in place: either way the recorded rows no longer line up with the
+			// screen. An in-place replay re-records its whole ledger below.
 			this.#screenHistory = [];
 			this.#historyTail = [];
 			this.#historyOffset = 0;
 			this.#historyEpoch++;
+		}
+		if (destructiveReset) {
+			this.#ledgerHashes = [];
+			this.#ledgerAligned = true;
+			this.#mirrorRows = 0;
+		} else if (this.#hasEverRendered && (this.#previousWidth !== width || this.#previousHeight !== height)) {
+			// Rewrapped, or rows pulled from or pushed into scrollback by a
+			// height change: the screen-to-ledger correspondence is unknown.
+			this.#ledgerHashes = [];
+			this.#ledgerAligned = false;
+			this.#mirrorRows = 0;
 		}
 		// The viewport stays anchored directly below whatever history remains on
 		// screen. Appending K history rows moves the anchor down by K; the write
 		// scrolls only when history + viewport overflow the physical screen, and
 		// the rows that scroll off the top are exactly the oldest history rows.
 		const geometryStable = this.#hasEverRendered && this.#previousWidth === width && this.#previousHeight === height;
-		const startTop = destructiveReset ? 0 : Math.min(this.#providerViewportTop, Math.max(0, height - 1));
+		let startTop =
+			destructiveReset || inPlaceBase !== undefined
+				? 0
+				: Math.min(this.#providerViewportTop, Math.max(0, height - 1));
+		// Rows an in-place replay refilled from scrollback must never scroll back
+		// into it: a push deletes them (DL, which never feeds scrollback) first.
+		let mirrorDelete = "";
+		if (!destructiveReset && inPlaceBase === undefined && this.#mirrorRows > 0) {
+			const drop = Math.min(this.#mirrorRows, startTop, Math.max(0, startTop + historyRows.length + rows - height));
+			if (drop > 0) {
+				mirrorDelete = `\x1b[1;1H\x1b[${drop}M`;
+				this.#mirrorRows -= drop;
+				startTop -= drop;
+				this.#providerViewportTop -= drop;
+			}
+		}
 		const newTop = Math.max(0, Math.min(startTop + historyRows.length, height - rows));
 		const pendingAltExit = this.#pendingAltExit;
 		const outputChanged =
@@ -3794,13 +3987,14 @@ export class TUI extends Container {
 		if (destructiveReset) buffer += `${LINE_TERMINATOR}\x1b[H\x1b[2J\x1b[3J`;
 		for (const sequence of this.#imageBudget.takeTransmits()) append(sequence);
 		for (const sequence of this.#imageBudget.takeVirtualPlacements()) append(sequence);
-		buffer += restorePrefix;
+		buffer += restorePrefix + mirrorDelete;
 		const diffable =
 			geometryStable &&
 			historyRows.length === 0 &&
 			startTop === newTop &&
 			!this.#forceViewportRepaintOnNextRender &&
 			!destructiveReset &&
+			inPlaceBase === undefined &&
 			this.#providerWindow.length > 0;
 		if (diffable) {
 			for (let index = 0; index < rows; index++) {
@@ -3834,8 +4028,10 @@ export class TUI extends Container {
 			// old viewport are committed history (correct to push), but old live
 			// viewport rows are not — erase them first so a scroll can only push
 			// committed rows and blanks, never an unfinished frame.
+			// An in-place replay starts at row zero and rewrites the whole screen
+			// before its first scroll, so it needs no such erase.
 			const pushed = Math.max(0, startTop + preparedHistory.lines.length + rows - height);
-			if (pushed > this.#providerViewportTop && this.#providerWindow.length > 0) {
+			if (inPlaceBase === undefined && pushed > this.#providerViewportTop && this.#providerWindow.length > 0) {
 				buffer += this.#eraseBelowRow(this.#providerViewportTop, height);
 			}
 			buffer += `\x1b[${startTop + 1};1H`;
@@ -3880,7 +4076,19 @@ export class TUI extends Container {
 				this.#historyTail =
 					keep === 0 ? acceptedRows.slice(-height) : [...this.#historyTail.slice(-keep), ...acceptedRows];
 			}
+			if (history.kind === "replay" && !destructiveReset && inPlaceBase === undefined) {
+				// A current-width copy written below the retained one: scrollback
+				// is no longer the ledger's prefix until the next reset.
+				this.#ledgerHashes = [];
+				this.#ledgerAligned = false;
+			} else if (this.#ledgerAligned) {
+				if (inPlaceBase !== undefined) this.#ledgerHashes = [];
+				for (const row of history.rows) this.#ledgerHashes.push(historyRowHash(row));
+			}
 		}
+		if (inPlaceBase !== undefined) this.#mirrorRows = inPlaceBase - inPlaceStart;
+		// A replay deferred behind an unacknowledged batch arrives on a later frame.
+		if (history === undefined || history.kind === "replay" || destructiveReset) this.#inPlaceReplayRequested = false;
 		const mutablePreparedLines = replayViewportRows > 0 ? prepared.lines.slice(replayViewportRows) : prepared.lines;
 		const mutablePreparedRows = replayViewportRows > 0 ? prepared.rows.slice(replayViewportRows) : prepared.rows;
 		const marker = markers[0];
@@ -3929,7 +4137,7 @@ export class TUI extends Container {
 		this.#providerWindow = mutablePreparedLines;
 		this.#providerPreparedRows = mutablePreparedRows;
 		this.#providerViewportTop = mutableTop;
-		this.#providerViewportPadTop = replayViewportRows - replayPrependedBlanks;
+		this.#providerViewportPadTop = viewportPadTop;
 		this.#previousWidth = width;
 		this.#previousHeight = height;
 		this.#resizeBurstGrew = false;
@@ -3945,8 +4153,17 @@ export class TUI extends Container {
 		this.#resizeReplaySize = undefined;
 		// Replay-split rows in `prepared.lines` now occupy the physical viewport;
 		// only `preparedHistory.lines` crossed above it into native scrollback.
+		// Consumers drop their copy on a replay, so an in-place one hands them
+		// the ledger rows it left untouched as well.
+		let paintedHistory = preparedHistory.lines;
+		if (inPlaceStart > 0 && this.#paintListeners.size > 0) {
+			paintedHistory = [
+				...this.#prepareLinesArray(acceptedRows.slice(0, inPlaceStart), width).lines,
+				...paintedHistory,
+			];
+		}
 		this.#notifyPaint({
-			history: preparedHistory.lines,
+			history: paintedHistory,
 			viewport: prepared.lines,
 			reset: destructiveReset || history?.kind === "replay",
 			alt: false,
