@@ -184,12 +184,10 @@ describe("SDK raw SSE capture", () => {
 
 		expect(result.stopReason).toBe("stop");
 		expect(fetchMock).toHaveBeenCalledTimes(1);
-		expect(observed.map(event => event.event)).toEqual(openAIResponsesEvents.map(event => event.type));
+		// Frames are forwarded as they arrived: this server sends no `event:` lines.
+		expect(observed.map(event => event.event)).toEqual(openAIResponsesEvents.map(() => null));
 		expect(JSON.parse(observed[0]!.data)).toEqual(openAIResponsesEvents[0]);
-		expect(observed[0]!.raw).toEqual([
-			"event: response.created",
-			`data: ${JSON.stringify(openAIResponsesEvents[0])}`,
-		]);
+		expect(observed[0]!.raw).toEqual([`data: ${JSON.stringify(openAIResponsesEvents[0])}`]);
 	});
 
 	it("records OpenAI Chat Completions SDK events from the decoded stream", async () => {
@@ -227,11 +225,10 @@ describe("SDK raw SSE capture", () => {
 
 		expect(result.stopReason).toBe("stop");
 		// Observers receive every raw wire frame as it arrives (types.ts
-		// `onSseEvent` contract), including the terminal `[DONE]` sentinel,
-		// which carries no resolvable event name.
-		expect(observed.map(event => event.event)).toEqual(["chat.completion.chunk", "chat.completion.chunk", null]);
+		// `onSseEvent` contract), including the terminal `[DONE]` sentinel.
+		expect(observed.map(event => event.event)).toEqual([null, null, null]);
 		expect(JSON.parse(observed[0]!.data)).toEqual(chunks[0]);
-		expect(observed[0]!.raw).toEqual(["event: chat.completion.chunk", `data: ${JSON.stringify(chunks[0])}`]);
+		expect(observed[0]!.raw).toEqual([`data: ${JSON.stringify(chunks[0])}`]);
 		const sentinel = observed.at(-1);
 		expect(sentinel?.data).toBe("[DONE]");
 		expect(sentinel?.raw).toEqual(["data: [DONE]"]);
@@ -250,7 +247,9 @@ describe("SDK raw SSE capture", () => {
 		}).result();
 
 		expect(result.stopReason).toBe("stop");
-		expect(observed.map(event => event.event)).toEqual(openAIResponsesEvents.map(event => event.type));
+		expect(observed.map(event => JSON.parse(event.data).type)).toEqual(
+			openAIResponsesEvents.map(event => event.type),
+		);
 		expect(JSON.parse(observed.at(-1)!.data)).toEqual(openAIResponsesEvents.at(-1));
 	});
 

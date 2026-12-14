@@ -17,6 +17,12 @@
 - Outbound credential redaction (`secrets.enabled`) reuses its result for unchanged history blocks and copies a tool-call argument tree only along the paths it redacts.
 - Apple Foundation Models tool-call streaming re-parses partial arguments on the same throttled schedule as the other providers instead of on every delta.
 
+### Changed
+
+- `onSseEvent` observers now receive each SSE frame exactly as it arrived, without copying its lines: chat-completions, OpenAI Responses and Azure no longer re-parse nameless frames to add an `event:` name, and Codex, Factory Droid Gemini and Codex WebSocket frames no longer turn on raw line capture when no listener is attached.
+- Codex and OpenAI Responses no longer deep-copy the whole request each turn: the chain baseline is kept by reference (top level copied), SSE turns skip the snapshot, and Codex request diagnostics take the transcript size from the one wire serialization and hash tool schemas once. `toolsHash`/`optionsHash` keep their meaning (equal iff the tools/options are equal) but their values differ from earlier releases.
+- Tool schemas are adapted once per schema instead of on every request: the OpenAI Responses sanitizer, the xAI root-union flatten, the Moonshot and grammar normalizers, `adaptSchemaForStrict`, the strict-violation scan and Anthropic's base and strict input schemas are memoized per (immutable) wire schema. Converting 40 strict tools for Codex or Responses dropped from ~1.4–1.8 ms to ~10 µs per request.
+
 ### Removed
 
 - Removed client-requested cross-model substitution on Anthropic: `AnthropicOptions.fallbacks` / `SimpleStreamOptions.fallbacks` and the `server-side-fallback-2026-06-01` beta, `StreamOptions.fallbackCreditRedemption`, `AssistantMessage.fallbackCreditHandle`, the `fallback-credit-2026-06-01` beta, the `fallback_credit_token` request field, and Factory Droid's refusal `fallbacks` chain. A model handoff the server performs on its own is still recorded: the `fallback` content block and `usage.iterations` promote the served model and per-iteration pricing, and the block stays in persisted history but is never replayed on the wire.

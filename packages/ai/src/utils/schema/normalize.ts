@@ -1349,6 +1349,14 @@ export function normalizeSchemaForMCP(value: unknown): unknown {
  * and the depth-10 limit.
  */
 export function normalizeSchemaForMoonshot(value: unknown): unknown {
+	// Memoized per input object (inputs are immutable wire schemas), so a
+	// tool's schema is normalized once instead of on every request.
+	return isJsonObject(value) ? stamp(value, kMoonshotSchema, normalizeMoonshotSchema) : normalizeMoonshotSchema(value);
+}
+
+const kMoonshotSchema = Symbol("omp.schema.moonshot");
+
+function normalizeMoonshotSchema(value: unknown): unknown {
 	return normalizeSchema(value, {
 		coerceBooleanSubschemas: "permissive",
 		unsupportedFields: isMoonshotUnsupportedSchemaField,
@@ -1529,6 +1537,13 @@ const GRAMMAR_SCHEMA_VALUE_KEYS: Record<string, true> = {
  * every declared object.
  */
 export function sanitizeSchemaForGrammar(schema: JsonObject): JsonObject {
+	// Memoized per input object (inputs are immutable wire schemas).
+	return stamp(schema, kGrammarSchema, sanitizeGrammarSchema);
+}
+
+const kGrammarSchema = Symbol("omp.schema.grammar");
+
+function sanitizeGrammarSchema(schema: JsonObject): JsonObject {
 	const normalizeNode = (value: unknown, isSubschema: boolean): unknown => {
 		if (value === true) return isSubschema ? OPEN_SUBSCHEMA_WIDENING : value;
 		if (value === false) return isSubschema ? { not: OPEN_SUBSCHEMA_WIDENING } : value;
@@ -1623,14 +1638,21 @@ const OPENAI_RESPONSES_SCHEMA_VALUE_KEYS = new Set([
  * payloads under `enum`, `const`, `default`, and `examples` remain unchanged.
  *
  * Identity-preserving: returns the input reference unchanged when no rewrite
- * occurred so callers can dedupe via reference equality (and the strict-mode
- * cache stays warm). If a node has both `oneOf` and `anyOf`, the two are
- * concatenated (the wire payload accepts a single union; preserving both
- * would not survive).
+ * occurred. A rewritten result is memoized per input object (inputs are
+ * immutable wire schemas), so every request gets the same object back and the
+ * downstream strict-mode stamp stays warm. If a node has both `oneOf` and
+ * `anyOf`, the two are concatenated (the wire payload accepts a single union;
+ * preserving both would not survive).
  */
 export function sanitizeSchemaForOpenAIResponses(schema: JsonObject): JsonObject {
-	return normalizeOpenAIResponsesSchemaNode(schema, new WeakMap()) as JsonObject;
+	return stamp(
+		schema,
+		kOpenAIResponsesSchema,
+		s => normalizeOpenAIResponsesSchemaNode(s, new WeakMap()) as JsonObject,
+	);
 }
+
+const kOpenAIResponsesSchema = Symbol("omp.schema.openai-responses");
 
 /**
  * Alias for {@link sanitizeSchemaForOpenAIResponses} matching the

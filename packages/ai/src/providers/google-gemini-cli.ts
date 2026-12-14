@@ -35,6 +35,7 @@ import { armPreResponseTimeout, getStreamFirstEventTimeoutMs, iterateWithIdleTim
 // Refresh is the sole responsibility of AuthStorage (broker-aware, single-flighted);
 // the stream provider trusts the access token threaded through `options.apiKey`.
 import { normalizeSchemaForCCA } from "../utils/schema";
+import { bindSseDebugObserver } from "../utils/sse-debug";
 import { StreamMarkupHealing, type StreamMarkupHealingEvent } from "../utils/stream-markup-healing";
 import forcedToolDirective from "./google-antigravity-forced-tool.md" with { type: "text" };
 import type { Content, FunctionCallingConfigMode, ThinkingConfig } from "./google-shared";
@@ -755,16 +756,13 @@ export const streamGoogleGeminiCli: StreamFunction<"google-gemini-cli"> = (
 				const responseSignal = options?.signal
 					? AbortSignal.any([options.signal, responseAbortController.signal])
 					: responseAbortController.signal;
-				const onSseEvent = options?.onSseEvent;
 				const chunks = iterateWithIdleTimeout(
 					// Attach the observer only when a diagnostic listener exists: any
 					// observer turns on per-line raw capture in `readSseJson`.
 					readSseJson<CloudCodeAssistResponseChunk>(
 						activeResponse.body,
 						responseSignal,
-						onSseEvent
-							? event => onSseEvent({ event: event.event, data: event.data, raw: [...event.raw] }, model)
-							: undefined,
+						bindSseDebugObserver(options?.onSseEvent, model),
 					),
 					{
 						firstItemTimeoutMs: firstEventTimeoutMs,

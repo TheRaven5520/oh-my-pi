@@ -1,6 +1,7 @@
 import { $flag } from "@oh-my-pi/pi-utils";
 import { upgradeJsonSchemaTo202012 } from "./draft";
 import { tryEnforceStrictSchema } from "./normalize";
+import { stamp } from "./stamps";
 
 /**
  * Set when callers want to globally bypass OpenAI strict-mode enforcement
@@ -27,10 +28,14 @@ export function adaptSchemaForStrict(
 	schema: Record<string, unknown>,
 	strict: boolean,
 ): { schema: Record<string, unknown>; strict: boolean } {
-	const upgraded = upgradeJsonSchemaTo202012(schema) as Record<string, unknown>;
-	if (!strict) {
-		return { schema: upgraded, strict: false };
-	}
-
-	return tryEnforceStrictSchema(upgraded);
+	// Memoized per input object, like `tryEnforceStrictSchema`: provider inputs
+	// are immutable (memoized) wire schemas, so the draft-upgrade scan and the
+	// strict lookup run once per tool schema instead of on every request.
+	return stamp(schema, strict ? kAdaptedStrict : kAdaptedNonStrict, source => {
+		const upgraded = upgradeJsonSchemaTo202012(source) as Record<string, unknown>;
+		return strict ? tryEnforceStrictSchema(upgraded) : { schema: upgraded, strict: false };
+	});
 }
+
+const kAdaptedStrict = Symbol("omp.schema.adapted.strict");
+const kAdaptedNonStrict = Symbol("omp.schema.adapted.non-strict");

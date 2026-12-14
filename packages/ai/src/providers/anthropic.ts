@@ -40,7 +40,6 @@ import type {
 	ProviderInputTransformation,
 	ProviderPayload,
 	ProviderSessionState,
-	RawSseEvent,
 	RedactedThinkingContent,
 	ServiceTier,
 	SimpleStreamOptions,
@@ -89,6 +88,7 @@ import { notifyProviderResponse } from "../utils/provider-response";
 import { getHeadersFromError, getRetryAfterMsFromHeaders } from "../utils/retry-after";
 import { COMBINATOR_KEYS, NO_STRICT, toolWireSchema } from "../utils/schema";
 import { spillToDescription } from "../utils/schema/spill";
+import { stamp } from "../utils/schema/stamps";
 import { createSdkStreamRequestOptions } from "../utils/sdk-stream-timeout";
 import {
 	applyProviderReportedSpeed,
@@ -96,7 +96,7 @@ import {
 	speedOutcomeFromError,
 	speedOutcomeFromHeaders,
 } from "../utils/speed-outcome";
-import { notifyRawSseEvent } from "../utils/sse-debug";
+import { bindSseDebugObserver, notifyRawSseEvent, type SseDebugObserver } from "../utils/sse-debug";
 import { isForcedToolChoice } from "../utils/tool-choice";
 import {
 	AnthropicConnectionTimeoutError,
@@ -1356,7 +1356,7 @@ function createAnthropicSseStreamError(data: string): Error {
 async function* iterateAnthropicEvents(
 	response: Response,
 	signal?: AbortSignal,
-	onSseEvent?: AnthropicOptions["onSseEvent"],
+	onSseEvent?: SseDebugObserver,
 ): AsyncGenerator<AnthropicStreamEvent> {
 	if (!response.body) {
 		throw new AIError.AnthropicStreamEnvelopeError("Attempted to iterate over an Anthropic response with no body");
@@ -1430,7 +1430,7 @@ function hasAnthropicStreamWithResponseRequest(request: unknown): request is Ant
 async function getAnthropicStreamResponse(
 	request: unknown,
 	signal?: AbortSignal,
-	onSseEvent?: AnthropicOptions["onSseEvent"],
+	onSseEvent?: SseDebugObserver,
 ): Promise<{
 	events: AsyncIterable<AnthropicStreamEvent>;
 	response: Response;
@@ -1455,7 +1455,7 @@ async function getAnthropicStreamResponse(
 
 async function* observeDecodedAnthropicSdkEvents(
 	events: AsyncIterable<AnthropicStreamEvent>,
-	observer: (event: RawSseEvent) => void,
+	observer: SseDebugObserver,
 ): AsyncGenerator<AnthropicStreamEvent> {
 	for await (const event of events) {
 		const data = JSON.stringify(event);
@@ -1960,8 +1960,7 @@ const streamAnthropicOnce = (
 		let rawRequestDump: RawHttpRequestDump | undefined;
 		let activeAbortTracker = createAbortSourceTracker(options?.signal);
 
-		const onSseEvent = options?.onSseEvent;
-		const rawSseObserver = onSseEvent ? (event: RawSseEvent) => onSseEvent(event, model) : undefined;
+		const rawSseObserver = bindSseDebugObserver(options?.onSseEvent, model);
 
 		try {
 			// Built inside the try so a copilot credential/header failure surfaces as
@@ -5622,11 +5621,30 @@ function hasAnthropicStrictIncompatibleKeyword(schema: unknown, seen = new Set<o
 	return Object.values(schema).some(value => hasAnthropicStrictIncompatibleKeyword(value, seen));
 }
 
+type AnthropicStrictSchemaResult = { schema: Record<string, unknown>; optionalCount: number; unionCount: number };
+
+const kAnthropicBaseInputSchema = Symbol("omp.anthropic.base-input-schema");
+const kAnthropicStrictSchemas = Symbol("omp.anthropic.strict-schemas");
+const kAnthropicStrictIncompatible = Symbol("omp.anthropic.strict-incompatible");
+
+/**
+ * Memoized per base schema and remaining budget: the result depends only on
+ * those, and the base schema is itself memoized per wire schema, so a stable
+ * tool list reuses the same strict schema on every request. Results are
+ * shared and never mutated.
+ */
 function normalizeAnthropicStrictSchema(
 	schema: Record<string, unknown>,
 	optionalRemaining: number,
 	unionRemaining: number,
-): { schema: Record<string, unknown>; optionalCount: number; unionCount: number } | undefined {
+): AnthropicStrictSchemaResult | undefined {
+	const results = stamp(
+		schema,
+		kAnthropicStrictSchemas,
+		() => new Map<string, AnthropicStrictSchemaResult | undefined>(),
+	);
+	const key = `${optionalRemaining}:${unionRemaining}`;
+	if (results.has(key)) return results.get(key);
 	const budget: AnthropicStrictBudget = {
 		optionalRemaining,
 		unionRemaining,
@@ -5634,20 +5652,28 @@ function normalizeAnthropicStrictSchema(
 		unionCount: 0,
 	};
 	const normalized = normalizeAnthropicStrictSchemaNode(schema, budget, new WeakMap());
-	if (!isRecord(normalized)) return undefined;
-	return { schema: normalized, optionalCount: budget.optionalCount, unionCount: budget.unionCount };
+	const result = isRecord(normalized)
+		? { schema: normalized, optionalCount: budget.optionalCount, unionCount: budget.unionCount }
+		: undefined;
+	results.set(key, result);
+	return result;
 }
 
+/** Memoized per wire schema (immutable, itself memoized per tool schema); the result is shared and never mutated. */
 function buildAnthropicBaseToolInputSchema(tool: Tool): Record<string, unknown> {
-	const jsonSchema = toolWireSchema(tool);
-	return normalizeAnthropicToolSchema({
-		...jsonSchema,
-		type: "object",
-		properties: isRecord(jsonSchema.properties) ? jsonSchema.properties : {},
-		required: Array.isArray(jsonSchema.required)
-			? jsonSchema.required.filter((entry): entry is string => typeof entry === "string")
-			: [],
-	}) as Record<string, unknown>;
+	return stamp(
+		toolWireSchema(tool),
+		kAnthropicBaseInputSchema,
+		jsonSchema =>
+			normalizeAnthropicToolSchema({
+				...jsonSchema,
+				type: "object",
+				properties: isRecord(jsonSchema.properties) ? jsonSchema.properties : {},
+				required: Array.isArray(jsonSchema.required)
+					? jsonSchema.required.filter((entry): entry is string => typeof entry === "string")
+					: [],
+			}) as Record<string, unknown>,
+	);
 }
 
 function buildAnthropicToolSchemaPlans(tools: Tool[], disableStrictTools = false): AnthropicToolSchemaPlan[] {
@@ -5660,7 +5686,7 @@ function buildAnthropicToolSchemaPlans(tools: Tool[], disableStrictTools = false
 	const candidateIndexes = tools.flatMap((tool, index) => {
 		if (!ANTHROPIC_STRICT_TOOL_ALLOWLIST.has(tool.name)) return [];
 		if (tool.strict === false) return [];
-		if (hasAnthropicStrictIncompatibleKeyword(toolWireSchema(tool))) return [];
+		if (stamp(toolWireSchema(tool), kAnthropicStrictIncompatible, hasAnthropicStrictIncompatibleKeyword)) return [];
 		return [index];
 	});
 

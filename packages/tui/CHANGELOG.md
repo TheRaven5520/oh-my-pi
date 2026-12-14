@@ -25,6 +25,9 @@
 - The working Loader row and the status line hand back the same rows when a frame paints nothing new, so their parents reuse cached output.
 - Status-line, Central and pool-headline usage windows (5h, daily, weekly, monthly) come from `classifyUsageWindow` in `@oh-my-pi/pi-ai`; a `Weekly`/`5 hour` label now counts when a limit has no window id or span. The pool headline reads used shares through `resolveUsedFraction`, and a usage refresh that changes nothing no longer repaints the status line.
 
+### Changed
+- The raw SSE debug view names frames that arrived without an `event:` line from their JSON `type`/`object` when it renders them, instead of the provider doing it for every streamed frame.
+
 ### Fixed
 - Expanding or collapsing a tool card (click, native scrollback click, or after wheel browsing), Ctrl+O and the thinking toggle no longer clear scrollback and rewrite the whole transcript: only the screen is rewritten unless a changed row already sits in scrollback. A collapse refills the top of the screen from the transcript instead of leaving a gap; until new output pushes them away, those rows also appear just above the screen when scrolling the terminal's own scrollback.
 - The terminal's cell-size reply on every start or resume no longer re-renders every component when the size is unchanged, and clickable tool rows reuse last frame's link decoration and owner lookup instead of rebuilding them for every row every frame.

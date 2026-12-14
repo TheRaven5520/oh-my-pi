@@ -220,6 +220,14 @@ function isExclusiveRequiredBranch(branch: unknown): boolean {
  * union because it is a real model-facing constraint.
  */
 export function flattenExclusiveRequiredRootUnion(schema: Record<string, unknown>): Record<string, unknown> {
+	// Memoized per input object (inputs are immutable wire schemas): the copy is
+	// made once, so downstream per-schema stamps keep hitting across requests.
+	return stamp(schema, kFlattenedRootUnion, flattenRootUnion);
+}
+
+const kFlattenedRootUnion = Symbol("omp.schema.flattened-root-union");
+
+function flattenRootUnion(schema: Record<string, unknown>): Record<string, unknown> {
 	const unionKey = Array.isArray(schema.anyOf) ? "anyOf" : Array.isArray(schema.oneOf) ? "oneOf" : undefined;
 	if (!unionKey) return schema;
 	const union = schema[unionKey];

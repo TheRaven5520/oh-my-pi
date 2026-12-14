@@ -1,5 +1,5 @@
 import { scheduler } from "node:timers/promises";
-import { $flag, logger, type ServerSentEvent, structuredCloneJSON } from "@oh-my-pi/pi-utils";
+import { $flag, logger, structuredCloneJSON } from "@oh-my-pi/pi-utils";
 import * as AIError from "../error";
 import { getEnvApiKey } from "../stream";
 import type {
@@ -33,6 +33,7 @@ import {
 import { OpenAIHttpError, postOpenAIStream } from "../utils/openai-http";
 import { notifyProviderResponse } from "../utils/provider-response";
 import { requestedSpeedForWire, speedOutcomeFromError, speedOutcomeFromHeaders } from "../utils/speed-outcome";
+import { bindSseDebugObserver } from "../utils/sse-debug";
 import {
 	adaptSchemaForStrict,
 	findStrictToolSchemaViolation,
@@ -456,27 +457,7 @@ const streamOpenAIResponsesOnce = (
 		const abortTracker = createAbortSourceTracker(options?.signal);
 		const firstEventTimeoutAbortError = new AIError.StreamTimeoutError(OPENAI_RESPONSES_FIRST_EVENT_TIMEOUT_MESSAGE);
 		const { requestAbortController, requestSignal } = abortTracker;
-		const onSseEvent = options?.onSseEvent;
-		const rawSseObserver = onSseEvent
-			? (event: ServerSentEvent) => {
-					if (!event.event && event.data && event.data !== "[DONE]") {
-						try {
-							const parsed = JSON.parse(event.data);
-							const resolvedEvent =
-								typeof parsed.type === "string"
-									? parsed.type
-									: typeof parsed.object === "string"
-										? parsed.object
-										: null;
-							if (resolvedEvent) {
-								event.event = resolvedEvent;
-								event.raw = [`event: ${resolvedEvent}`, ...event.raw];
-							}
-						} catch {}
-					}
-					onSseEvent({ event: event.event, data: event.data, raw: [...event.raw] }, model);
-				}
-			: undefined;
+		const rawSseObserver = bindSseDebugObserver(options?.onSseEvent, model);
 
 		try {
 			// Keep request routing on `sessionId` while allowing callers to pin a
@@ -926,53 +907,41 @@ const streamOpenAIResponsesOnce = (
 			const replayableResponseItems = sanitizeOpenAIResponsesAssistantHistoryItemsForReplay(
 				structuredCloneJSON(nativeOutputItems),
 			);
-			if (replayableResponseItems) {
-				if (providerSessionState) providerSessionState.nativeHistoryReplayWarmed = true;
-				if (chainState) {
-					chainState.lastParams = structuredCloneJSON(
-						activeTrailingScaffoldingItems > 0 && Array.isArray(activeParams.input)
-							? {
-									...activeParams,
-									input: activeParams.input.slice(
-										0,
-										activeParams.input.length - activeTrailingScaffoldingItems,
-									),
-								}
-							: activeParams,
-					);
-					chainState.lastPromptCacheBreakpointPolicy = promptCacheBreakpointPolicy;
-					if (output.responseId && replayableResponseItems.length === nativeOutputItems.length) {
-						chainState.lastResponseId = output.responseId;
-						chainState.lastResponseItems = replayableResponseItems;
-						chainState.canAppend = true;
-						// Only a successful CHAINED completion clears the stale counter — a
-						// full-context success must not mask categorical rejection.
-						if (sentPreviousResponseId) chainState.staleFailures = 0;
-					} else {
-						// No response id, or replay sanitization dropped an item the server
-						// still holds. Sanitization is 1:1-or-fewer, so either case makes the
-						// append baseline untrustworthy; next turn must replay in full.
-						chainState.canAppend = false;
-						chainState.lastResponseId = undefined;
-						chainState.lastResponseItems = undefined;
-					}
-				}
-			} else if (chainState) {
-				// Hidden-empty / fully sanitized successes cannot be used as an append
-				// baseline, but `lastParams` still records the successful wire controls
-				// without re-enabling `previous_response_id` chaining.
-				chainState.canAppend = false;
-				chainState.lastParams = structuredCloneJSON(
+			if (replayableResponseItems && providerSessionState) providerSessionState.nativeHistoryReplayWarmed = true;
+			if (chainState) {
+				// Append baseline for the next turn. `activeParams` is built fresh for
+				// this request and nothing touches it once sent, so its items are kept by
+				// reference; the top level is copied because a reasoning-effort fallback
+				// edits it in place.
+				chainState.lastParams =
 					activeTrailingScaffoldingItems > 0 && Array.isArray(activeParams.input)
 						? {
 								...activeParams,
 								input: activeParams.input.slice(0, activeParams.input.length - activeTrailingScaffoldingItems),
 							}
-						: activeParams,
-				);
+						: { ...activeParams };
 				chainState.lastPromptCacheBreakpointPolicy = promptCacheBreakpointPolicy;
-				chainState.lastResponseId = undefined;
-				chainState.lastResponseItems = undefined;
+				if (
+					replayableResponseItems &&
+					output.responseId &&
+					replayableResponseItems.length === nativeOutputItems.length
+				) {
+					chainState.lastResponseId = output.responseId;
+					chainState.lastResponseItems = replayableResponseItems;
+					chainState.canAppend = true;
+					// Only a successful CHAINED completion clears the stale counter — a
+					// full-context success must not mask categorical rejection.
+					if (sentPreviousResponseId) chainState.staleFailures = 0;
+				} else {
+					// No response id, or replay sanitization dropped an item the server
+					// still holds (sanitization is 1:1-or-fewer), or a hidden-empty /
+					// fully sanitized success: the append baseline is untrustworthy and
+					// the next turn must replay in full. `lastParams` still records the
+					// successful wire controls.
+					chainState.canAppend = false;
+					chainState.lastResponseId = undefined;
+					chainState.lastResponseItems = undefined;
+				}
 			}
 
 			output.duration = performance.now() - startTime;
