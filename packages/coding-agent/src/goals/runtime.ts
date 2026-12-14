@@ -21,8 +21,8 @@ export interface GoalRuntimeHost {
 
 export interface GoalTurnSnapshot {
 	turnId: string;
-	baselineUsage: GoalTokenUsage;
-	activeGoalId?: string;
+	/** Set while the turn accounts tokens to a goal; the baseline is read only then. */
+	active?: { goalId: string; baselineUsage: GoalTokenUsage };
 }
 
 export interface GoalWallClockSnapshot {
@@ -130,7 +130,12 @@ export class GoalRuntime {
 	get snapshot(): GoalRuntimeSnapshot {
 		return {
 			turnSnapshot: this.#turnSnapshot
-				? { ...this.#turnSnapshot, baselineUsage: { ...this.#turnSnapshot.baselineUsage } }
+				? {
+						turnId: this.#turnSnapshot.turnId,
+						active: this.#turnSnapshot.active
+							? { ...this.#turnSnapshot.active, baselineUsage: { ...this.#turnSnapshot.active.baselineUsage } }
+							: undefined,
+					}
 				: undefined,
 			wallClock: { ...this.#wallClock },
 			budgetReportedFor: this.#budgetReportedFor,
@@ -184,15 +189,14 @@ export class GoalRuntime {
 			this.#wallClock = { lastAccountedAt: this.#now(), activeGoalId: goal.id };
 		}
 		if (this.#turnSnapshot) {
-			this.#turnSnapshot.activeGoalId = goal.id;
-			this.#turnSnapshot.baselineUsage = { ...this.#host.getCurrentUsage() };
+			this.#turnSnapshot.active = { goalId: goal.id, baselineUsage: { ...this.#host.getCurrentUsage() } };
 		}
 	}
 
 	#clearActiveAccounting(): void {
 		this.#wallClock = { lastAccountedAt: this.#now() };
 		if (this.#turnSnapshot) {
-			this.#turnSnapshot.activeGoalId = undefined;
+			this.#turnSnapshot.active = undefined;
 		}
 	}
 
@@ -202,11 +206,11 @@ export class GoalRuntime {
 		this.#budgetReportedFor = undefined;
 	}
 
-	onTurnStart(turnId: string, baselineUsage: GoalTokenUsage): void {
-		this.#turnSnapshot = { turnId, baselineUsage: { ...baselineUsage } };
+	onTurnStart(turnId: string): void {
+		this.#turnSnapshot = { turnId };
 		const state = this.#host.getState();
 		if (state?.enabled && isAccountingStatus(state.goal)) {
-			this.#turnSnapshot.activeGoalId = state.goal.id;
+			this.#turnSnapshot.active = { goalId: state.goal.id, baselineUsage: { ...this.#host.getCurrentUsage() } };
 			if (this.#wallClock.activeGoalId !== state.goal.id) {
 				this.#wallClock = { lastAccountedAt: this.#now(), activeGoalId: state.goal.id };
 			}
@@ -224,12 +228,12 @@ export class GoalRuntime {
 		await this.flushUsage("suppressed");
 	}
 
-	async onAgentEnd(options?: { turnCompleted?: boolean; currentUsage?: GoalTokenUsage }): Promise<void> {
+	async onAgentEnd(): Promise<void> {
 		if (!this.#hasAccountingState()) {
 			this.#turnSnapshot = undefined;
 			return;
 		}
-		await this.flushUsage("suppressed", options?.currentUsage);
+		await this.flushUsage("suppressed");
 		this.#turnSnapshot = undefined;
 	}
 
@@ -317,12 +321,10 @@ export class GoalRuntime {
 	): Promise<void> {
 		const state = this.#getStateClone();
 		if (!state?.enabled || !isAccountingStatus(state.goal)) return;
-		if (this.#turnSnapshot?.activeGoalId !== state.goal.id && this.#wallClock.activeGoalId !== state.goal.id) return;
+		const turnActive = this.#turnSnapshot?.active?.goalId === state.goal.id ? this.#turnSnapshot.active : undefined;
+		if (!turnActive && this.#wallClock.activeGoalId !== state.goal.id) return;
 
-		const tokenDelta =
-			this.#turnSnapshot?.activeGoalId === state.goal.id
-				? goalTokenDelta(currentUsage, this.#turnSnapshot.baselineUsage)
-				: 0;
+		const tokenDelta = turnActive ? goalTokenDelta(currentUsage, turnActive.baselineUsage) : 0;
 		const wallSeconds =
 			this.#wallClock.activeGoalId === state.goal.id
 				? Math.max(0, Math.floor((this.#now() - this.#wallClock.lastAccountedAt) / 1000))
@@ -340,8 +342,8 @@ export class GoalRuntime {
 			state.goal.status = "budget-limited";
 		}
 
-		if (this.#turnSnapshot?.activeGoalId === state.goal.id) {
-			this.#turnSnapshot.baselineUsage = { ...currentUsage };
+		if (turnActive) {
+			turnActive.baselineUsage = { ...currentUsage };
 		}
 		if (this.#wallClock.activeGoalId === state.goal.id && wallSeconds > 0) {
 			this.#wallClock.lastAccountedAt += wallSeconds * 1000;

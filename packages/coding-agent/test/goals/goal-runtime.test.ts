@@ -120,7 +120,7 @@ describe("goal runtime", () => {
 			state: { enabled: true, mode: "active", goal: createGoal() },
 		});
 
-		harness.runtime.onTurnStart("turn-1", createUsage());
+		harness.runtime.onTurnStart("turn-1");
 		harness.advance(2_500);
 		harness.setUsage(createUsage({ input: 1 }));
 		await harness.runtime.flushUsage("suppressed");
@@ -147,7 +147,7 @@ describe("goal runtime", () => {
 			state: { enabled: true, mode: "active", goal: createGoal() },
 		});
 
-		harness.runtime.onTurnStart("turn-1", createUsage());
+		harness.runtime.onTurnStart("turn-1");
 		harness.advance(2_500);
 		// Flush wall-clock time without any token usage changes.
 		await harness.runtime.flushUsage("suppressed");
@@ -162,7 +162,7 @@ describe("goal runtime", () => {
 			state: { enabled: true, mode: "active", goal: createGoal() },
 		});
 
-		harness.runtime.onTurnStart("turn-1", createUsage());
+		harness.runtime.onTurnStart("turn-1");
 		harness.advance(2_500);
 		await harness.runtime.onTaskAborted({ reason: "internal" });
 
@@ -182,7 +182,7 @@ describe("goal runtime", () => {
 			state: { enabled: true, mode: "active", goal },
 		});
 
-		harness.runtime.onTurnStart("turn-1", createUsage());
+		harness.runtime.onTurnStart("turn-1");
 		harness.setState(undefined);
 		harness.advance(10_000);
 		harness.setState({ enabled: true, mode: "active", goal });
@@ -202,7 +202,7 @@ describe("goal runtime", () => {
 			state: { enabled: true, mode: "active", goal },
 		});
 
-		harness.runtime.onTurnStart("turn-1", createUsage());
+		harness.runtime.onTurnStart("turn-1");
 		harness.setState(undefined);
 		harness.runtime.clearAccounting();
 		harness.advance(10_000);
@@ -225,7 +225,7 @@ describe("goal runtime", () => {
 			},
 		});
 
-		harness.runtime.onTurnStart("turn-1", createUsage());
+		harness.runtime.onTurnStart("turn-1");
 		harness.setUsage({ input: 2 });
 		await harness.runtime.flushUsage("allowed");
 		expect(harness.getState()?.goal.status).toBe("budget-limited");
@@ -256,7 +256,7 @@ describe("goal runtime", () => {
 			state: { enabled: true, mode: "active", goal: createGoal() },
 		});
 
-		harness.runtime.onTurnStart("turn-1", createUsage());
+		harness.runtime.onTurnStart("turn-1");
 		harness.advance(1_000);
 		harness.setUsage({ output: 4 });
 		await harness.runtime.onTaskAborted({ reason: "interrupted" });
@@ -360,7 +360,7 @@ describe("goal runtime", () => {
 			},
 		});
 
-		harness.runtime.onTurnStart("turn-1", createUsage());
+		harness.runtime.onTurnStart("turn-1");
 		harness.advance(1_000);
 		harness.setUsage({ input: 12 });
 

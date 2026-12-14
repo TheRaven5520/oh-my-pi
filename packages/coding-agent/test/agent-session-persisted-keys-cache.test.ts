@@ -91,7 +91,7 @@ describe("AgentSession persistence-keys cache", () => {
 	});
 
 	it("caches missing-key checks across a growing branch", async () => {
-		const getBranch = spyOn(sessionManager, "getBranch");
+		const getBranchView = spyOn(sessionManager, "getBranchView");
 
 		try {
 			for (let i = 0; i < 25; i++) {
@@ -107,9 +107,9 @@ describe("AgentSession persistence-keys cache", () => {
 				}
 			}
 
-			expect(getBranch).toHaveBeenCalledTimes(1);
+			expect(getBranchView).toHaveBeenCalledTimes(1);
 		} finally {
-			getBranch.mockRestore();
+			getBranchView.mockRestore();
 		}
 
 		const entries = sessionManager.getBranch().filter(e => e.type === "message");

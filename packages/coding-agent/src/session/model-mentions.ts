@@ -64,7 +64,7 @@ export class ModelMentionRegistry {
 
 	/** Rebuild pseudonyms after resume, rewind, or a session switch. */
 	syncFromBranch(): void {
-		this.#mentions = readModelMentions(this.#host.sessionManager.getBranch());
+		this.#mentions = readModelMentions(this.#host.sessionManager.getBranchView());
 		this.#bySelector.clear();
 		this.#agents.clear();
 		for (const agent of this.#inheritedAgents) {

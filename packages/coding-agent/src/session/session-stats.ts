@@ -60,7 +60,7 @@ function isUsageWindowBoundary(entry: SessionEntry): boolean {
 }
 
 /** Model calls belonging to the same active transcript window as `agent.state.messages`. */
-function activeModelUsageEntries(branch: SessionEntry[]): ModelUsageEntry[] {
+function activeModelUsageEntries(branch: readonly SessionEntry[]): ModelUsageEntry[] {
 	const latestCompaction = getLatestCompactionEntry(branch);
 	const compactionIndex = latestCompaction ? branch.lastIndexOf(latestCompaction) : -1;
 	const resetIndex = branch.reduce((latest, entry, index) => (entry.type === "reset_boundary" ? index : latest), -1);
@@ -112,6 +112,23 @@ export class SessionStatsTracker {
 
 	/** Returns aggregate message, token, and cost statistics for the session. */
 	getSessionStats(): SessionStats {
+		return {
+			sessionFile: this.#host.sessionManager.getSessionFile(),
+			sessionId: this.#host.sessionId(),
+			...this.#aggregateUsage(),
+			contextUsage: this.getContextUsage(),
+		};
+	}
+
+	/**
+	 * Token totals of {@link getSessionStats} alone, without the context-usage
+	 * estimate (tokenizer work) the full stats also compute.
+	 */
+	getTokenTotals(): SessionStats["tokens"] {
+		return this.#aggregateUsage().tokens;
+	}
+
+	#aggregateUsage(): Omit<SessionStats, "sessionFile" | "sessionId" | "contextUsage"> {
 		const state = this.#host.agent.state;
 		let userMessages = 0;
 		let assistantMessages = 0;
@@ -170,10 +187,8 @@ export class SessionStatsTracker {
 				}
 			}
 		}
-		for (const entry of activeModelUsageEntries(this.#host.sessionManager.getBranch())) addUsage(entry.usage);
+		for (const entry of activeModelUsageEntries(this.#host.sessionManager.getBranchView())) addUsage(entry.usage);
 		return {
-			sessionFile: this.#host.sessionManager.getSessionFile(),
-			sessionId: this.#host.sessionId(),
 			userMessages,
 			assistantMessages,
 			toolCalls,
@@ -199,7 +214,6 @@ export class SessionStatsTracker {
 					}
 				: undefined),
 			...(Object.keys(routedModels).length > 0 ? { routedModels } : undefined),
-			contextUsage: this.getContextUsage(),
 		};
 	}
 
@@ -223,7 +237,7 @@ export class SessionStatsTracker {
 			this.#tokenizer,
 			this.#host.session.settings?.revision,
 		);
-		const branchEntries = this.#host.sessionManager.getBranch();
+		const branchEntries = this.#host.sessionManager.getBranchView();
 		const latestCompaction = getLatestCompactionEntry(branchEntries);
 		const compactionIndex = latestCompaction ? branchEntries.lastIndexOf(latestCompaction) : -1;
 		let usedTokens = 0;
@@ -358,7 +372,7 @@ export class SessionStatsTracker {
 	recordAnchoredHistoryRewrite(tokensRemoved: number): void {
 		if (!Number.isFinite(tokensRemoved) || tokensRemoved <= 0) return;
 
-		const branchEntries = this.#host.sessionManager.getBranch();
+		const branchEntries = this.#host.sessionManager.getBranchView();
 		const latestCompaction = getLatestCompactionEntry(branchEntries);
 		const compactionIndex = latestCompaction ? branchEntries.lastIndexOf(latestCompaction) : -1;
 		for (let index = branchEntries.length - 1; index > compactionIndex; index--) {

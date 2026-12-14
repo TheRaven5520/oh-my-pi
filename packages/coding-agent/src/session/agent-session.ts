@@ -2022,7 +2022,7 @@ export class AgentSession implements SettingsScope {
 				this.#goalModeState = state;
 			},
 			getCurrentUsage: () => {
-				const usage = this.getSessionStats().tokens;
+				const usage = this.#stats.getTokenTotals();
 				return {
 					input: usage.input,
 					output: usage.output,
@@ -3035,7 +3035,7 @@ export class AgentSession implements SettingsScope {
 	#recordSessionExit(reason: postmortem.Reason | "dispose"): void {
 		if (this.#exitRecorded) return;
 		this.#exitRecorded = true;
-		const pendingToolCalls = collectPendingToolCalls(this.sessionManager.getBranch());
+		const pendingToolCalls = collectPendingToolCalls(this.sessionManager.getBranchView());
 		if (
 			pendingToolCalls.length === 0 &&
 			!this.sessionManager.getEntries().some(entry => entry.type === "message" && entry.message.role === "assistant")
@@ -3113,6 +3113,13 @@ export class AgentSession implements SettingsScope {
 			// terminal frame. Keep the latest update for future focus rebuilds;
 			// logical session transitions clear the cache.
 			this.#activeToolExecutionUpdates.set(event.toolCallId, event);
+			// Per-chunk hot path while tool output streams: skip the extension
+			// round-trip when nothing listens (`#emitExtensionEvent` would return
+			// immediately).
+			if (!this.#extensionRunner?.hasHandlers("tool_execution_update")) {
+				this.#emit(event);
+				return;
+			}
 		} else if (event.type === "tool_execution_end") {
 			this.#activeToolExecutionUpdates.delete(event.toolCallId);
 		}
@@ -3315,7 +3322,7 @@ export class AgentSession implements SettingsScope {
 
 	#buildPersistedMessageKeySet(): Set<string> {
 		const keys = new Set<string>();
-		for (const entry of this.sessionManager.getBranch()) {
+		for (const entry of this.sessionManager.getBranchView()) {
 			if (entry.type !== "message") continue;
 			const key = sessionMessagePersistenceKey(entry.message);
 			if (key !== undefined) keys.add(key);
@@ -3344,7 +3351,7 @@ export class AgentSession implements SettingsScope {
 		if (key === undefined) return false;
 		const keys = this.#ensurePersistedMessageKeys();
 		if (!keys.has(key)) return false;
-		const branch = this.sessionManager.getBranch();
+		const branch = this.sessionManager.getBranchView();
 		for (let index = branch.length - 1; index >= 0; index--) {
 			const entry = branch[index];
 			if (entry.type !== "message") continue;
@@ -3779,13 +3786,7 @@ export class AgentSession implements SettingsScope {
 
 		if (event.type === "turn_start") {
 			this.#advisors.onPrimaryTurnStart();
-			const usage = this.getSessionStats().tokens;
-			this.#goalRuntime.onTurnStart(`turn-${++this.#goalTurnCounter}`, {
-				input: usage.input,
-				output: usage.output,
-				cacheRead: usage.cacheRead,
-				cacheWrite: usage.cacheWrite,
-			});
+			this.#goalRuntime.onTurnStart(`turn-${++this.#goalTurnCounter}`);
 		}
 
 		if (event.type === "tool_execution_start") {
@@ -4017,15 +4018,7 @@ export class AgentSession implements SettingsScope {
 			const ttsrAbortPendingAtAgentEnd = this.#ttsr.abortPending;
 			const emitAgentEndNotification = (options?: AgentEndSettleOptions) =>
 				this.#settleAgentEnd(event, activeMessages, options);
-			const usage = this.getSessionStats().tokens;
-			await this.#goalRuntime.onAgentEnd({
-				currentUsage: {
-					input: usage.input,
-					output: usage.output,
-					cacheRead: usage.cacheRead,
-					cacheWrite: usage.cacheWrite,
-				},
-			});
+			await this.#goalRuntime.onAgentEnd();
 			const fallbackAssistant = [...settledMessages]
 				.reverse()
 				.find((message): message is AssistantMessage => message.role === "assistant");
@@ -6313,7 +6306,7 @@ export class AgentSession implements SettingsScope {
 	#buildEvalStateContextMessage(): CustomMessage | undefined {
 		const session = this.#evalToolSession;
 		if (!session) return undefined;
-		const historyHasEval = this.sessionManager.getBranch().some(entry => {
+		const historyHasEval = this.sessionManager.getBranchView().some(entry => {
 			if (entry.type !== "message") return false;
 			const message = entry.message;
 			if (message.role === "pythonExecution" || (message.role === "toolResult" && message.toolName === "eval")) {
@@ -6572,7 +6565,7 @@ export class AgentSession implements SettingsScope {
 		let completed: CompletedRewindState | undefined;
 		let pending: { entryId: string; startedAt: string; messageCount: number } | undefined;
 		let messageCount = 0;
-		for (const entry of this.sessionManager.getBranch()) {
+		for (const entry of this.sessionManager.getBranchView()) {
 			if (entry.type === "message") messageCount++;
 			if (isSuccessfulCheckpointEntry(entry)) {
 				completed = undefined;
@@ -11207,7 +11200,7 @@ export class AgentSession implements SettingsScope {
 
 			const model = this.model;
 			if (model) {
-				const interruptedTurnAbort = createInterruptedTurnAbortMessage(this.sessionManager.getBranch(), {
+				const interruptedTurnAbort = createInterruptedTurnAbortMessage(this.sessionManager.getBranchView(), {
 					api: model.api,
 					provider: model.provider,
 					model: model.id,
@@ -11219,10 +11212,9 @@ export class AgentSession implements SettingsScope {
 				}
 			}
 
-			const hasThinkingEntry = this.sessionManager.getBranch().some(entry => entry.type === "thinking_level_change");
-			const hasServiceTierEntry = this.sessionManager
-				.getBranch()
-				.some(entry => entry.type === "service_tier_change");
+			const branch = this.sessionManager.getBranchView();
+			const hasThinkingEntry = branch.some(entry => entry.type === "thinking_level_change");
+			const hasServiceTierEntry = branch.some(entry => entry.type === "service_tier_change");
 			const defaultThinkingLevel = parseConfiguredThinkingLevel(cfgDefaultThinkingLevel.get(this.settings));
 			const configuredServiceTierByFamily = buildServiceTierByFamily(
 				cfgTierOpenai.get(this.settings),

@@ -525,13 +525,13 @@ class SessionEntryIndex {
 	#labels = new Map<string, string>();
 	#leaf: string | null = null;
 	#usage = emptyUsageStatistics();
-	// Branch memo: getBranch() walks leaf-to-root per call (array + Set +
-	// reverse) on per-frame/per-turn paths. The branch only changes on
-	// insert/rebuild/setLeaf, so cache the array keyed on (leaf, generation).
-	// The array is shared read-only: no caller was found mutating it in place
-	// (reordering callers already .slice() first).
+	// Branch memo: walking leaf-to-root (array + Set + reverse) runs on
+	// per-frame/per-turn paths. The branch only changes on insert/rebuild/setLeaf,
+	// so the walk is cached keyed on generation. `branchView()` hands out the
+	// memoized array itself (typed readonly); `pathTo()` hands out copies,
+	// since its callers own the result and may sort/reverse/splice it.
 	#generation = 0;
-	#branchCache: { leaf: string | null | undefined; generation: number; branch: SessionEntry[] } | undefined;
+	#branchCache: { generation: number; branch: readonly SessionEntry[] } | undefined;
 
 	clear(): void {
 		this.#entriesById.clear();
@@ -619,25 +619,27 @@ class SessionEntryIndex {
 		return { ...this.#usage };
 	}
 
-	pathTo(id: string | null | undefined = this.#leaf): SessionEntry[] {
-		// Fast path: the default leaf branch is memoized. The cached array
-		// stays private — callers may sort/reverse/splice the result (the
-		// return type is SessionEntry[]), so hand out a copy. Explicit fromId
-		// walks (rare) bypass the cache.
-		if (
-			(id === undefined || id === this.#leaf) &&
-			this.#branchCache !== undefined &&
-			this.#branchCache.generation === this.#generation
-		) {
-			return [...this.#branchCache.branch];
-		}
-		const leaf = id === undefined ? this.#leaf : id;
+	/** The memoized current-leaf branch, root→leaf. Shared: never mutate it. */
+	branchView(): readonly SessionEntry[] {
+		const cache = this.#branchCache;
+		if (cache !== undefined && cache.generation === this.#generation) return cache.branch;
+		const branch = this.#walk(this.#leaf);
+		this.#branchCache = { generation: this.#generation, branch };
+		return branch;
+	}
+
+	/** A caller-owned copy of the branch ending at `id` (default: the leaf), root→leaf. */
+	pathTo(id: string | null = this.#leaf): SessionEntry[] {
+		// Explicit fromId walks (rare) bypass the memo.
+		return id === this.#leaf ? [...this.branchView()] : this.#walk(id);
+	}
+
+	#walk(leaf: string | null): SessionEntry[] {
 		const branch: SessionEntry[] = [];
 		// Per-path visited set: a corrupt cyclic parentId chain must stop at
 		// the FIRST repeated id (a bare depth cap of `size` still duplicates
 		// entries when unrelated entries inflate the index — e.g. a self-cycle
-		// plus one unrelated entry yields [entry, entry]). The Set lives only
-		// on the miss path; hits copy the memoized array below.
+		// plus one unrelated entry yields [entry, entry]).
 		const seen = new Set<string>();
 		let cursor = leaf ? this.#entriesById.get(leaf) : undefined;
 
@@ -647,12 +649,6 @@ class SessionEntryIndex {
 			cursor = cursor.parentId ? this.#entriesById.get(cursor.parentId) : undefined;
 		}
 		branch.reverse();
-		if (id === undefined || id === this.#leaf) {
-			// Store AND return separate copies: the miss-path caller gets a
-			// mutable array it may sort/reverse/splice, while the cache keeps
-			// a private pristine copy for future hits (which also copy).
-			this.#branchCache = { leaf, generation: this.#generation, branch: [...branch] };
-		}
 		return branch;
 	}
 
@@ -706,6 +702,7 @@ export type ReadonlySessionManager = Pick<
 	| "getEntry"
 	| "getLabel"
 	| "getBranch"
+	| "getBranchView"
 	| "getHeader"
 	| "getEntries"
 	| "getTree"
@@ -3489,18 +3486,6 @@ export class SessionManager {
 	}
 
 	/**
-	 * Atomically publish the latest in-memory value of an existing message entry.
-	 * Streaming assistant messages mutate in place, so callers provide the entry
-	 * id only to prove the snapshot still belongs to this session and branch.
-	 */
-	async checkpointMessageEntry(id: string): Promise<boolean> {
-		const entry = this.#index.get(id);
-		if (this.#released || entry?.type !== "message") return false;
-		await this.rewriteEntries();
-		return true;
-	}
-
-	/**
 	 * Rewrite the session file after in-place entry updates (e.g. pruning old tool
 	 * outputs). Use sparingly.
 	 */
@@ -3559,7 +3544,7 @@ export class SessionManager {
 	/** All unique TTSR rule names injected on the current branch (root → leaf). */
 	getInjectedTtsrRules(): string[] {
 		const names = new Set<string>();
-		for (const entry of this.getBranch()) {
+		for (const entry of this.getBranchView()) {
 			if (entry.type !== "ttsr_injection") continue;
 			for (const name of entry.injectedRules) names.add(name);
 		}
@@ -3590,7 +3575,7 @@ export class SessionManager {
 	 */
 	getCredentialPins(): Map<string, { hash: string; lastUsedAt: number }> {
 		const pins = new Map<string, { hash: string; lastUsedAt: number }>();
-		for (const entry of this.getBranch()) {
+		for (const entry of this.getBranchView()) {
 			if (entry.type === "credential_pin") {
 				pins.set(entry.provider, { hash: entry.hash, lastUsedAt: new Date(entry.timestamp).getTime() });
 			} else if (entry.type === "message" && entry.message.role === "assistant") {
@@ -3614,7 +3599,7 @@ export class SessionManager {
 	 * model change has been recorded.
 	 */
 	getLastModelChangeRole(): string | undefined {
-		const branch = this.getBranch();
+		const branch = this.getBranchView();
 		for (let index = branch.length - 1; index >= 0; index--) {
 			const entry = branch[index];
 			if (entry.type === "model_change") return entry.role ?? "default";
@@ -3649,9 +3634,20 @@ export class SessionManager {
 	/**
 	 * Walk from an entry to root, returning entries in path order. Includes all
 	 * entry types; use buildSessionContext() for the resolved LLM messages.
+	 * Returns a caller-owned copy; read-only callers of the current branch
+	 * should use {@link getBranchView}.
 	 */
 	getBranch(fromId?: string): SessionEntry[] {
 		return this.#index.pathTo(fromId ?? this.#index.leafId());
+	}
+
+	/**
+	 * The current leaf's branch (root → leaf) without copying: the memoized
+	 * array is shared across calls, so it must not be mutated. Use
+	 * {@link getBranch} when the result needs reordering or editing.
+	 */
+	getBranchView(): readonly SessionEntry[] {
+		return this.#index.branchView();
 	}
 
 	/**
