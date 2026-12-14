@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { type } from "@oh-my-pi/omptype";
 import * as vcs from "@oh-my-pi/pi-natives/vcs";
 
-import { formatBytes, procmgr } from "@oh-my-pi/pi-utils";
+import { formatBytes, procmgr, shellQuote } from "@oh-my-pi/pi-utils";
 import { Settings } from "../../config/settings";
 import { executeBash } from "../../exec/bash-executor";
 import type { ToolDefinition } from "../../extensibility/extensions";
@@ -258,7 +258,7 @@ async function resolveHarnessExecLine(): Promise<string> {
 	if (process.platform !== "win32") return DEFAULT_HARNESS_COMMAND;
 	const { shell } = (await Settings.init()).getShellConfig();
 	if (!procmgr.isPosixShell(shell)) return DEFAULT_HARNESS_COMMAND;
-	return `'${shell.replaceAll("'", "'\\''")}' ${HARNESS_FILENAME}`;
+	return `${shellQuote(shell)} ${HARNESS_FILENAME}`;
 }
 
 async function executeProcess(opts: {

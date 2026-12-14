@@ -20,8 +20,8 @@ import {
  */
 export const RUNTIME_STARTED_AT = Math.round(Date.now() - process.uptime() * 1000);
 
-export const AGE_REFRESH_MAX_BLOCKERS = 8;
-export const AGE_REFRESH_MAX_BLOCKER_LENGTH = 64;
+const AGE_REFRESH_MAX_BLOCKERS = 8;
+const AGE_REFRESH_MAX_BLOCKER_LENGTH = 64;
 
 export type AgeRefreshDue = CentralChatAge["due"];
 export type AgeRefreshOutcome = "refreshing" | "not-due" | "deferred" | "disabled" | "stale-runtime" | "blocked";
@@ -91,7 +91,7 @@ export interface AgeRefreshTurn {
  * question is checkpointed, and after the refresh its answer becomes the same tool
  * call's result and the turn resumes.
  */
-export function turnAwaitsOnlyInlineAsk(turn: AgeRefreshTurn, others: readonly AgeRefreshInterrupted[]): boolean {
+function turnAwaitsOnlyInlineAsk(turn: AgeRefreshTurn, others: readonly AgeRefreshInterrupted[]): boolean {
 	if (!turn.streaming || turn.providerStreaming || turn.pendingToolCalls.size === 0) return false;
 	for (const [id, name] of turn.pendingToolCalls) {
 		if (name !== "ask" || !turn.openInlineAsks.has(id)) return false;

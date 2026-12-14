@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `shellQuote` POSIX single-quotes a shell argument; it replaces the private copies in coding-agent.
+
 ### Fixed
 
 - Retry hint parsing now recognizes gateway `retry in N s` messages, with or without `Please` and a space before the unit.
