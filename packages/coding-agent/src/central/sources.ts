@@ -3,8 +3,8 @@ import { extractImagePastePathsFromText } from "@oh-my-pi/pi-tui/prompt/custom-e
 import { readImageFromClipboard, readTextFromClipboard, readMacFileUrlsFromClipboard } from "../utils/clipboard";
 import { loadImageInput, loadImageAttachmentInput } from "../utils/image-loading";
 import type { Subprocess } from "bun";
-import { $ } from "bun";
-import { $which, isRecord } from "@oh-my-pi/pi-utils";
+import { isRecord } from "@oh-my-pi/pi-utils";
+import { createTmuxRunner, tmuxPane, tmuxServerSocket } from "@oh-my-pi/pi-tui/tmux";
 import { ConcatSink } from "@oh-my-pi/pi-utils/stream";
 import type {
 	CentralAnswer,
@@ -469,18 +469,17 @@ export class CentralSources implements CentralTuiHost {
 		if (!location) throw new Error(`Open ${route.local.name} in its original terminal`);
 		if (route.source.remote)
 			throw new Error(`Open ${route.source.name} and select ${route.local.name} in tmux (${location.pane})`);
-		const ownSocket = /^(.*),\d+,\d+$/.exec(process.env.TMUX ?? "")?.[1];
+		const ownSocket = tmuxServerSocket();
 		if (ownSocket !== location.socket)
 			throw new Error(`Open ${route.local.name} in its original tmux server (${location.pane})`);
-		const ownPane = process.env.TMUX_PANE;
-		if (!ownPane || !/^%\d+$/.test(ownPane))
-			throw new Error("Cannot identify Central's tmux pane; open the chat in its original terminal");
-		const tmux = $which("tmux");
+		const ownPane = tmuxPane();
+		if (!ownPane) throw new Error("Cannot identify Central's tmux pane; open the chat in its original terminal");
+		const tmux = createTmuxRunner(Bun.env, location.socket);
 		if (!tmux) throw new Error("tmux is not installed");
 		// tmux's implicit client selection can choose another user's most-active
 		// client. Only switch an unambiguous terminal currently displaying Central.
 		const format = "#{client_name}\t#{pane_id}\t#{client_control_mode}";
-		const clients = await $`${tmux} -S ${location.socket} list-clients -F ${format}`.quiet().text();
+		const clients = await tmux.run(["list-clients", "-F", format]);
 		const callers = clients
 			.trim()
 			.split("\n")
@@ -490,7 +489,7 @@ export class CentralSources implements CentralTuiHost {
 			throw new Error(
 				"Cannot identify a unique tmux client displaying Central; open the chat in its original terminal",
 			);
-		await $`${tmux} -S ${location.socket} switch-client -c ${callers[0][0]} -t ${location.pane}`.quiet();
+		await tmux.run(["switch-client", "-c", callers[0][0], "-t", location.pane]);
 	}
 
 	close(): void {

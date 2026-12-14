@@ -4,7 +4,7 @@ import type { CollabUiRequestDraft, CollabUiSelectItem } from "@oh-my-pi/pi-wire
 import type { CollabHost } from "../../collab/host";
 import type { CentralAnswer, CentralRequestDraft } from "@oh-my-pi/pi-tui/apps/central/types";
 import { centralChatAge } from "../../central/age-refresh";
-import { type CentralHost, startCentralHost } from "../../central/bridge";
+import { CENTRAL_MAX_TRANSCRIPT_BYTES, type CentralHost, startCentralHost } from "../../central/bridge";
 import { type ReplyAlert, resolveReplyAlert } from "@oh-my-pi/pi-tui/tmux-reply-alert";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import type { TranscriptEntryLike } from "@oh-my-pi/pi-tui/chat/transcript-entry";
@@ -51,7 +51,6 @@ import { getEditorCommand, openInEditor } from "../../utils/external-editor";
 
 const MAX_WIDGET_LINES = 10;
 const CENTRAL_TRANSCRIPT_LIMIT = 600;
-const CENTRAL_TRANSCRIPT_BYTES = 512 * 1024;
 const CENTRAL_BLOCK_TEXT_LIMIT = 12_000;
 
 /** Custom messages whose transcript card reads its sender, recipient and body from `details`. */
@@ -91,9 +90,16 @@ function centralDetails(message: Record<string, unknown>): Record<string, unknow
 }
 
 function centralTranscriptMessage(message: AgentMessage): AgentMessage {
-	const value = structuredClone(message) as unknown as Record<string, unknown>;
-	const details = centralDetails(value);
-	for (const key of ["providerPayload", "thinkingSignature", "responseId", "details"]) delete value[key];
+	// Copy field by field: a deep clone would first copy the large payloads this drops.
+	const source = message as unknown as Record<string, unknown>;
+	const value: Record<string, unknown> = {};
+	for (const key in source) {
+		// Provider round-trip state and raw details are never rendered.
+		if (key === "providerPayload" || key === "thinkingSignature" || key === "responseId" || key === "details")
+			continue;
+		value[key] = source[key];
+	}
+	const details = centralDetails(source);
 	if (details) value.details = details;
 	if (typeof value.content === "string") value.content = value.content.slice(0, CENTRAL_BLOCK_TEXT_LIMIT);
 	else if (Array.isArray(value.content)) {
@@ -114,10 +120,15 @@ function centralTranscriptMessage(message: AgentMessage): AgentMessage {
 	return value as unknown as AgentMessage;
 }
 
-/** Central's view of a chat: the newest messages, each stripped to what its transcript card renders. */
+/**
+ * Central's view of a chat: the newest messages, each stripped to what its
+ * transcript card renders, as a tail whose JSON array fits
+ * {@link CENTRAL_MAX_TRANSCRIPT_BYTES}. The bridge sends it as is.
+ */
 export function centralTranscript(messages: readonly AgentMessage[]): TranscriptEntryLike[] {
 	const start = Math.max(0, messages.length - CENTRAL_TRANSCRIPT_LIMIT);
 	const entries: TranscriptEntryLike[] = [];
+	// `[` and `]`, then one comma between neighbours.
 	let bytes = 2;
 	for (let index = messages.length - 1; index >= start; index--) {
 		const message = messages[index]!;
@@ -128,12 +139,12 @@ export function centralTranscript(messages: readonly AgentMessage[]): Transcript
 			timestamp: new Date((message as AgentMessage & { timestamp?: number }).timestamp ?? Date.now()).toISOString(),
 			message: centralTranscriptMessage(message),
 		};
-		const entryBytes = Buffer.byteLength(JSON.stringify(entry));
-		if (entries.length > 0 && bytes + entryBytes > CENTRAL_TRANSCRIPT_BYTES) break;
-		entries.unshift(entry);
+		const entryBytes = Buffer.byteLength(JSON.stringify(entry)) + (entries.length > 0 ? 1 : 0);
+		if (bytes + entryBytes > CENTRAL_MAX_TRANSCRIPT_BYTES) break;
+		entries.push(entry);
 		bytes += entryBytes;
 	}
-	return entries;
+	return entries.reverse();
 }
 
 /**
@@ -208,7 +219,7 @@ export class ExtensionUiController {
 	#clearReplyAlertOnExit = (): void => {
 		if (this.#openQuestions === 0) return;
 		this.#openQuestions = 0;
-		this.#replyAlert?.ack();
+		this.#replyAlert?.ackSync();
 		this.#replyAlert = undefined;
 		process.removeListener("exit", this.#clearReplyAlertOnExit);
 	};

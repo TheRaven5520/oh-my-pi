@@ -1,10 +1,9 @@
-import { execFile } from "node:child_process";
 import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import { isBunTestRuntime } from "@oh-my-pi/pi-utils/env";
+import { createTmuxRunner, type TmuxRunner, tmuxOwnerGuard, tmuxPane, tmuxServerSocket } from "./tmux";
 
 export interface TmuxHistorySnapshot {
 	owners: readonly (object | undefined)[];
@@ -53,7 +52,6 @@ interface PaneState {
 	modeName: string;
 }
 
-const execute = promisify(execFile);
 const STATE_FORMAT =
 	"#{pane_in_mode}\t#{@scrollback}\t#{@omp-history-generation}\t#{@omp-history-snapshot}\t#{pane_width}\t#{pane_height}\t#{scroll_position}\t#{history_limit}\t#{@omp-history-socket}\t#{history_size}\t#{@omp-history-press}\t#{@omp-history-size}\t#{pane_mode}\t#{@omp-history-dragging}";
 
@@ -82,6 +80,7 @@ export class TmuxHistoryBridge {
 	private constructor(
 		private readonly host: TmuxHistoryHost,
 		private readonly serverSocket: string,
+		private readonly runner: TmuxRunner,
 		private readonly pane: string,
 		private readonly directory: string,
 		private readonly socketPath: string,
@@ -93,15 +92,17 @@ export class TmuxHistoryBridge {
 
 	static async create(host: TmuxHistoryHost): Promise<TmuxHistoryBridge | undefined> {
 		if (isBunTestRuntime()) return undefined;
-		const serverSocket = /^(.*),\d+,\d+$/.exec(process.env.TMUX ?? "")?.[1];
-		const pane = process.env.TMUX_PANE;
-		if (!serverSocket || !pane || !/^%\d+$/.test(pane)) return undefined;
+		const serverSocket = tmuxServerSocket(process.env);
+		const pane = tmuxPane(process.env);
+		if (!serverSocket || !pane) return undefined;
+		const runner = createTmuxRunner(process.env, serverSocket);
+		if (!runner) return undefined;
 		let bridge: TmuxHistoryBridge | undefined;
 		let directory: string | undefined;
 		try {
 			directory = await mkdtemp(join(tmpdir(), "omp-h-"));
 			await chmod(directory, 0o700);
-			bridge = new TmuxHistoryBridge(host, serverSocket, pane, directory, join(directory, "s"));
+			bridge = new TmuxHistoryBridge(host, serverSocket, runner, pane, directory, join(directory, "s"));
 			await new Promise<void>((resolve, reject) => {
 				bridge!.#server.once("error", reject);
 				bridge!.#server.listen(bridge!.socketPath, () => {
@@ -164,7 +165,7 @@ export class TmuxHistoryBridge {
 					"-F",
 					"-t",
 					this.pane,
-					`#{==:#{@omp-history-socket},${this.socketPath}}`,
+					tmuxOwnerGuard("@omp-history-socket", this.socketPath),
 					`set -pu -t ${this.pane} @omp-history-socket ; set -pu -t ${this.pane} @omp-history-snapshot ; if -F -t ${this.pane} '#{==:#{@omp-viewport-scroll},${this.socketPath}}' 'set -pu -t ${this.pane} @omp-viewport-scroll'`,
 				),
 			)
@@ -174,12 +175,7 @@ export class TmuxHistoryBridge {
 
 	async #tmux(signal: AbortSignal | undefined, ...args: string[]): Promise<string> {
 		signal?.throwIfAborted();
-		const { stdout } = await execute("tmux", ["-S", this.serverSocket, ...args], {
-			timeout: 2000,
-			maxBuffer: 8192,
-			signal,
-		});
-		return stdout.trim();
+		return (await this.runner.run(args, { timeoutMs: 2000, maxBuffer: 8192, signal })).trim();
 	}
 
 	async #state(signal?: AbortSignal): Promise<PaneState> {
@@ -281,7 +277,7 @@ export class TmuxHistoryBridge {
 
 	#guard(state: PaneState, token = state.token): string {
 		const clauses = [
-			`#{==:#{@omp-history-socket},${this.socketPath}}`,
+			tmuxOwnerGuard("@omp-history-socket", this.socketPath),
 			`#{==:#{@omp-history-generation},${state.generation}}`,
 			`#{==:#{pane_in_mode},${state.mode ? 1 : 0}}`,
 			`#{==:#{pane_width},${state.columns}}`,
@@ -618,7 +614,7 @@ export class TmuxHistoryBridge {
 			? `#{||:${original},#{==:#{@omp-history-snapshot},${replacementToken}}}`
 			: original;
 		const guard = [
-			`#{==:#{@omp-history-socket},${this.socketPath}}`,
+			tmuxOwnerGuard("@omp-history-socket", this.socketPath),
 			`#{==:#{@omp-history-generation},${state.generation}}`,
 			"#{==:#{pane_in_mode},1}",
 			"#{==:#{@scrollback},1}",

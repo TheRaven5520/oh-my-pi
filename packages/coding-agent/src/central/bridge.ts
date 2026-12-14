@@ -11,7 +11,9 @@ import type {
 } from "@oh-my-pi/pi-tui/apps/central/types";
 import { CentralPromptRejectedError } from "@oh-my-pi/pi-tui/apps/central/types";
 import type { TranscriptEntryLike } from "@oh-my-pi/pi-tui/chat/transcript-entry";
+import { tmuxPane, tmuxServerSocket } from "@oh-my-pi/pi-tui/tmux";
 import { getBaseConfigRoot, isEnoent } from "@oh-my-pi/pi-utils";
+import { queryJsonlOnce, serveJsonlOnce } from "../utils/jsonl-once";
 import {
 	type CentralAgeRefreshRequest,
 	type CentralAgeRefreshResult,
@@ -39,6 +41,7 @@ type ChatState = Omit<CentralChat, "id" | "pid" | "requests" | "location" | "sou
 type Options = {
 	dir?: string;
 	onClosed?: () => void;
+	/** The tail to send; already bounded to {@link CENTRAL_MAX_TRANSCRIPT_BYTES} as a JSON array. */
 	getTranscript?: () => TranscriptEntryLike[];
 	getWorkspace?: (statusWidth: number, usageWidth: number) => CentralWorkspace;
 	/** Resolves only when the run/queue owns the input; rejects pre-acceptance failures. */
@@ -55,20 +58,6 @@ type Options = {
 	ageRefresh?: (request: CentralAgeRefreshRequest) => { result: CentralAgeRefreshResult; start?: () => void };
 };
 export const CENTRAL_MAX_TRANSCRIPT_BYTES = 512 * 1024;
-
-function trimTranscriptToBytes(entries: TranscriptEntryLike[]): TranscriptEntryLike[] {
-	const tail: TranscriptEntryLike[] = [];
-	let bytes = 2;
-	for (let index = entries.length - 1; index >= 0; index--) {
-		const entry = entries[index]!;
-		const entryBytes = Buffer.byteLength(JSON.stringify(entry));
-		const separatorBytes = tail.length > 0 ? 1 : 0;
-		if (bytes + separatorBytes + entryBytes > CENTRAL_MAX_TRANSCRIPT_BYTES) break;
-		tail.unshift(entry);
-		bytes += separatorBytes + entryBytes;
-	}
-	return tail;
-}
 
 export interface CentralHost {
 	readonly closed: boolean;
@@ -163,87 +152,58 @@ async function readMetadata(dir: string, id: string): Promise<Metadata | null> {
 	}
 }
 
-function query(meta: Metadata, request: object): Promise<Record<string, unknown>> {
-	const { promise, resolve, reject } = Promise.withResolvers<Record<string, unknown>>();
-	const socket = net.createConnection({ path: meta.endpoint });
-	let buffer = "";
-	let bytes = 0;
-	let done = false;
-	const finish = (error?: Error, response?: Record<string, unknown>): void => {
-		if (done) return;
-		done = true;
-		clearTimeout(timer);
-		socket.destroy();
-		if (error) reject(error);
-		else resolve(response!);
-	};
-	const timer = setTimeout(() => finish(new IpcError("host_timeout")), TIMEOUT_MS);
-	socket.setEncoding("utf8");
-	socket.once("connect", () => {
-		let frame: string;
-		try {
-			frame = `${JSON.stringify({ v: VERSION, token: meta.token, ...request })}\n`;
-		} catch {
-			finish(new IpcError("invalid_request"));
-			return;
-		}
-		if (Buffer.byteLength(frame) > CENTRAL_MAX_FRAME_BYTES) finish(new IpcError("frame_too_large"));
-		else socket.end(frame);
+const QUERY_FAILURES = {
+	dead: "host_unavailable",
+	unavailable: "host_unavailable",
+	timeout: "host_timeout",
+	too_large: "frame_too_large",
+	invalid: "invalid_response",
+} as const;
+
+async function query(meta: Metadata, request: object): Promise<Record<string, unknown>> {
+	let frame: string;
+	try {
+		frame = `${JSON.stringify({ v: VERSION, token: meta.token, ...request })}\n`;
+	} catch {
+		throw new IpcError("invalid_request");
+	}
+	if (Buffer.byteLength(frame) > CENTRAL_MAX_FRAME_BYTES) throw new IpcError("frame_too_large");
+	const result = await queryJsonlOnce(meta.endpoint, frame, {
+		timeoutMs: TIMEOUT_MS,
+		maxBytes: CENTRAL_MAX_FRAME_BYTES,
+		halfClose: true,
 	});
-	socket.on("data", chunk => {
-		if (done) return;
-		bytes += Buffer.byteLength(chunk);
-		if (bytes > CENTRAL_MAX_FRAME_BYTES) return finish(new IpcError("frame_too_large"));
-		buffer += chunk;
-		const newline = buffer.indexOf("\n");
-		if (newline < 0) return;
-		try {
-			const response: unknown = JSON.parse(buffer.slice(0, newline));
-			if (!response || typeof response !== "object") throw new Error();
-			const payload = response as Record<string, unknown>;
-			if (payload.v !== VERSION) return finish(new IpcError("invalid_response"));
-			if (payload.ok !== true) {
-				const code = [
-					"stale_request",
-					"invalid_answer",
-					"snapshot_unavailable",
-					"frame_too_large",
-					"unsupported_operation",
-					"invalid_request",
-					"stale_session",
-					"prompt_rejected",
-					"request_id_conflict",
-					"prompt_capacity",
-					"command_rejected",
-				].includes(String(payload.error))
-					? String(payload.error)
-					: "op" in request &&
-						  (request.op === "workspace" ||
-								request.op === "prompt" ||
-								request.op === "command" ||
-								request.op === "ageRefresh")
-						? "unsupported_operation"
-						: "request_rejected";
-				const error = new IpcError(code);
-				return finish(
-					"op" in request &&
-						(request.op === "prompt" || request.op === "command") &&
-						payload.confirmedNoAdmission === true
-						? new CentralPromptRejectedError(error.message)
-						: error,
-				);
-			}
-			finish(undefined, payload);
-		} catch {
-			finish(new IpcError("invalid_response"));
-		}
-	});
-	socket.once("error", error => {
-		const code = (error as NodeJS.ErrnoException).code;
-		finish(new IpcError("host_unavailable", code === "ENOENT" || code === "ECONNREFUSED"));
-	});
-	socket.once("close", () => finish(new IpcError("host_unavailable")));
-	return promise;
+	if (result.status !== "ok") throw new IpcError(QUERY_FAILURES[result.status], result.status === "dead");
+	const payload = result.response;
+	if (payload.v !== VERSION) throw new IpcError("invalid_response");
+	if (payload.ok === true) return payload;
+	const code = [
+		"stale_request",
+		"invalid_answer",
+		"snapshot_unavailable",
+		"frame_too_large",
+		"unsupported_operation",
+		"invalid_request",
+		"stale_session",
+		"prompt_rejected",
+		"request_id_conflict",
+		"prompt_capacity",
+		"command_rejected",
+	].includes(String(payload.error))
+		? String(payload.error)
+		: "op" in request &&
+			  (request.op === "workspace" ||
+					request.op === "prompt" ||
+					request.op === "command" ||
+					request.op === "ageRefresh")
+			? "unsupported_operation"
+			: "request_rejected";
+	const error = new IpcError(code);
+	throw "op" in request &&
+		(request.op === "prompt" || request.op === "command") &&
+		payload.confirmedNoAdmission === true
+		? new CentralPromptRejectedError(error.message)
+		: error;
 }
 
 let publication: Promise<CentralHost> | undefined;
@@ -264,10 +224,9 @@ async function createHost(getState: () => ChatState, options?: Options): Promise
 	await privateDirectory(dir, true);
 	const id = crypto.randomUUID();
 	const token = crypto.randomBytes(32).toString("hex");
-	const tmuxSocket = /^(\/.+),\d+,\d+$/.exec(process.env.TMUX ?? "")?.[1];
-	const tmuxPane = process.env.TMUX_PANE;
-	const location =
-		tmuxSocket && tmuxPane && /^%\d+$/.test(tmuxPane) ? { socket: tmuxSocket, pane: tmuxPane } : undefined;
+	const tmuxSocket = tmuxServerSocket(process.env);
+	const tmuxPaneId = tmuxPane(process.env);
+	const location = tmuxSocket && tmuxPaneId ? { socket: tmuxSocket, pane: tmuxPaneId } : undefined;
 	let fallbackDir: string | undefined;
 	let endpoint = path.join(dir, `${id}.sock`);
 	if (process.platform === "win32") endpoint = `\\\\.\\pipe\\omp-central-${id}`;
@@ -296,38 +255,16 @@ async function createHost(getState: () => ChatState, options?: Options): Promise
 	const server = net.createServer({ allowHalfOpen: true }, socket => {
 		sockets.add(socket);
 		socket.unref();
-		const timer = setTimeout(() => socket.destroy(), TIMEOUT_MS);
-		timer.unref();
-		socket.once("close", () => {
-			clearTimeout(timer);
-			sockets.delete(socket);
-		});
-		socket.on("error", () => socket.destroy());
-		socket.setEncoding("utf8");
-		let buffer = "";
-		let bytes = 0;
-		let handled = false;
+		socket.once("close", () => sockets.delete(socket));
 		const respond = (payload: object): void => {
-			handled = true;
 			let frame = `${JSON.stringify({ v: VERSION, ...payload })}\n`;
 			if (Buffer.byteLength(frame) > CENTRAL_MAX_FRAME_BYTES)
 				frame = `${JSON.stringify({ v: VERSION, ok: false, error: "frame_too_large" })}\n`;
 			socket.end(frame);
 		};
-		socket.on("data", chunk => {
-			if (handled) return;
-			bytes += Buffer.byteLength(chunk);
-			if (bytes > CENTRAL_MAX_FRAME_BYTES) {
-				handled = true;
-				socket.destroy();
-				return;
-			}
-			buffer += chunk;
-			const newline = buffer.indexOf("\n");
-			if (newline < 0) return;
-			handled = true;
+		serveJsonlOnce(socket, { maxBytes: CENTRAL_MAX_FRAME_BYTES, timeoutMs: TIMEOUT_MS }, line => {
 			try {
-				const request = JSON.parse(buffer.slice(0, newline)) as Record<string, unknown> | null;
+				const request = JSON.parse(line) as Record<string, unknown> | null;
 				if (
 					!request ||
 					request.v !== VERSION ||
@@ -354,7 +291,7 @@ async function createHost(getState: () => ChatState, options?: Options): Promise
 					return;
 				}
 				if (request.op === "transcript") {
-					const transcript = trimTranscriptToBytes(options?.getTranscript?.() ?? []);
+					const transcript = options?.getTranscript?.() ?? [];
 					respond({ ok: true, transcript });
 					return;
 				}

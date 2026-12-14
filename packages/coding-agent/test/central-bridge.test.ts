@@ -20,6 +20,8 @@ import {
 	startCentralHost,
 } from "../src/central/bridge";
 import type { CentralAgeRefreshRequest, CentralAgeRefreshResult } from "../src/central/age-refresh";
+import { centralTranscript } from "../src/modes/controllers/extension-ui-controller";
+import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 
 const dirs: string[] = [];
 const hosts = new Set<CentralHost>();
@@ -473,23 +475,23 @@ describe("private Central host IPC", () => {
 		const base = await fs.mkdtemp(path.join(os.tmpdir(), "omp-central-long-transcript-"));
 		dirs.push(base);
 		const dir = path.join(base, "hosts");
-		const transcript = Array.from({ length: 1_000 }, (_, index) => ({
-			type: "message" as const,
-			id: `message-${index}`,
-			parentId: null,
-			timestamp: new Date(index + 1).toISOString(),
-			message: { role: "user" as const, content: "x".repeat(1_000), timestamp: index + 1 },
+		const messages: AgentMessage[] = Array.from({ length: 1_000 }, (_, index) => ({
+			role: "user",
+			content: "x".repeat(1_000),
+			timestamp: index + 1,
 		}));
 		const host = await startCentralHost(
 			() => ({ sessionId: "long", name: "Long chat", cwd: "/workspace", busy: false }),
-			{ dir, getTranscript: () => transcript },
+			{ dir, getTranscript: () => centralTranscript(messages) },
 		);
 		hosts.add(host);
 		const [chat] = (await listCentralChats({ dir })).chats;
 		const tail = await getCentralChatTranscript(chat!.id, { dir });
 		expect(Buffer.byteLength(JSON.stringify(tail))).toBeLessThanOrEqual(CENTRAL_MAX_TRANSCRIPT_BYTES);
-		expect(tail.length).toBeLessThan(transcript.length);
-		expect(tail.at(-1)?.id).toBe("message-999");
+		// The byte budget, not the 600-message window, ends this tail.
+		expect(tail.length).toBeLessThan(600);
+		expect(tail.at(-1)?.id).toBe("central-999");
+		expect(tail).toEqual(centralTranscript(messages));
 	});
 	it("does not keep a process alive and withdraws metadata on natural exit", async () => {
 		const base = await fs.mkdtemp(path.join(os.tmpdir(), "omp-central-exit-"));

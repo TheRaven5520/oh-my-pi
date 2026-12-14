@@ -1,76 +1,67 @@
-import { randomUUID } from "node:crypto";
-import { $which } from "@oh-my-pi/pi-utils";
 import { isBunTestRuntime } from "@oh-my-pi/pi-utils/env";
 import { classifyTerminalMultiplexer } from "./terminal-multiplexer";
-import { isInsideTmux } from "./tmux";
+import { createTmuxRunner, RemoteUserVarLease, TmuxCommandQueue, type TmuxRunner, tmuxPane } from "./tmux";
 
 export interface ReplyAlert {
 	set(): void;
 	ack(): void;
+	/** Blocking ack for process exit, when queued commands would never run. */
+	ackSync(): void;
 }
+
+// One queue per process: alerts for successive questions share the pane, and a
+// late set must never overtake the previous question's ack.
+const queue = new TmuxCommandQueue();
 
 /**
  * Signals whether this pane has an open interactive question. Never throws.
- * Commands complete in order, including the final acknowledgment during exit.
+ * Commands complete in order off the UI thread; only the exit-time ack blocks.
  * Returns undefined when no tmux owns this terminal.
  */
 export function resolveReplyAlert(
 	emit: (bytes: string) => void,
 	env: NodeJS.ProcessEnv = Bun.env,
-	run?: (args: string[]) => void,
+	runner?: TmuxRunner,
 ): ReplyAlert | undefined {
-	if (classifyTerminalMultiplexer(env) !== "tmux" || !isInsideTmux(env)) return undefined;
-	const pane = env.TMUX_PANE ?? "";
-	const hasPane = /^%\d+$/.test(pane);
+	if (classifyTerminalMultiplexer(env) !== "tmux") return undefined;
+	const pane = tmuxPane(env);
 	// Over SSH the outer tmux pipe observer attributes this frame to its pane.
 	// Never query a coincidental tmux server on the remote host.
-	if (!env.TMUX && !hasPane) {
-		const nonce = Buffer.from(`${process.pid}-${randomUUID()}`).toString("base64");
-		let heartbeat: NodeJS.Timeout | undefined;
-		const send = (key: string): void => {
+	if (!env.TMUX && !pane) {
+		// Separate from terminal/watermark ownership: questions survive an
+		// external editor or suspension of their on-screen presentation.
+		const lease = new RemoteUserVarLease(bytes => {
 			try {
-				emit(`\x1b]1337;SetUserVar=${key}=${nonce}\x07`);
+				emit(bytes);
 			} catch {
 				/* The terminal may already be closed. */
 			}
-		};
-		return {
-			set: () => {
-				send("omp_reply_alert");
-				// Separate from terminal/watermark ownership: questions survive an
-				// external editor or suspension of their on-screen presentation.
-				heartbeat ??= setInterval(() => send("omp_reply_alert"), 2_000);
-				heartbeat.unref();
-			},
-			ack: () => {
-				clearInterval(heartbeat);
-				heartbeat = undefined;
-				send("omp_reply_ack");
-			},
-		};
+		}, "omp_reply_alert");
+		const ack = (): void => lease.release("omp_reply_ack", lease.owner);
+		return { set: () => lease.hold(), ack, ackSync: ack };
 	}
-	if (!env.TMUX || !hasPane) return undefined;
-	if (!run) {
+	if (!env.TMUX || !pane) return undefined;
+	if (!runner) {
 		if (isBunTestRuntime()) return undefined;
-		const tmux = $which("tmux", { PATH: env.PATH });
-		if (!tmux) return undefined;
-		run = args => {
-			Bun.spawnSync([tmux, ...args], { env, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
-		};
+		runner = createTmuxRunner(env);
+		if (!runner) return undefined;
 	}
-	const execute = run;
-	const send = (action: "set" | "ack"): void => {
-		try {
-			// No -b: a late set must never overtake the last question's ack.
-			execute([
-				"run-shell",
-				"-t",
-				pane,
-				`python3 ~/.config/tmux/reply-alert.py ${action} #{pane_id}${action === "set" ? ` ${process.pid}` : ""}`,
-			]);
-		} catch {
-			/* Best effort when the helper or tmux server is unavailable. */
-		}
+	const tmux = runner;
+	// No -b: each command waits for its helper, so the queue orders the helpers too.
+	const command = (action: "set" | "ack"): string[] => [
+		"run-shell",
+		"-t",
+		pane,
+		`python3 ~/.config/tmux/reply-alert.py ${action} #{pane_id}${action === "set" ? ` ${process.pid}` : ""}`,
+	];
+	return {
+		set: () => queue.push(() => tmux.run(command("set"))),
+		ack: () => queue.push(() => tmux.run(command("ack"))),
+		ackSync: () => {
+			// Queued commands cannot run once the process exits. A set still in
+			// flight carries this pid, which the helper watches and clears.
+			queue.clear();
+			tmux.runSync(command("ack"));
+		},
 	};
-	return { set: () => send("set"), ack: () => send("ack") };
 }
