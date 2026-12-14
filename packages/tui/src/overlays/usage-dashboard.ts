@@ -29,6 +29,7 @@ import { colorToAnsi } from "../theme/color";
 import { ensureThemeSync, theme } from "../theme/theme";
 import { formatAbsoluteOnlyAmount } from "../prompt/usage-amounts";
 import { truncateMiddleToWidth } from "../render/render-utils";
+import { clockParts, formatClockTime, isSameClockDay } from "../render/clock";
 import { sanitizeDisplayLine } from "./extensions/display-text";
 import {
 	matchesSelectCancel,
@@ -411,28 +412,26 @@ function shortDate(date: Date): string {
 	return `${WEEKDAY_NAMES[date.getDay()]} ${date.getDate()} ${MONTH_NAMES[date.getMonth()]}`;
 }
 
-/** `18:00` for a local time. */
-function clockTime(date: Date): string {
-	return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
-}
-
 /**
- * When a window resets, relative to `nowMs`: `resets 18:00` today, `resets
- * Tue 18:00` within the week, `resets 3 Oct` beyond; the title carries the
- * absolute date and the countdown.
+ * When a window resets, relative to `nowMs`, in the clock zone: `resets 18:00`
+ * today, `resets Tue 18:00` within the week, `resets 3 Oct` beyond; the title
+ * carries the absolute date and the countdown.
  */
 function resetLabel(nowMs: number, resetMs: number): { text: string; title: string } {
-	const at = new Date(nowMs + resetMs);
-	const now = new Date(nowMs);
-	const sameDay = at.toDateString() === now.toDateString();
-	const text = sameDay
-		? `resets ${clockTime(at)}`
+	const atMs = nowMs + resetMs;
+	const at = clockParts(atMs);
+	const day = Number(at.day);
+	const month = MONTH_NAMES[Number(at.month) - 1];
+	const weekday = WEEKDAY_NAMES[new Date(Date.UTC(Number(at.year), Number(at.month) - 1, day)).getUTCDay()];
+	const time = formatClockTime(atMs, { seconds: false });
+	const text = isSameClockDay(atMs, nowMs)
+		? `resets ${time}`
 		: resetMs < 6 * 86_400_000
-			? `resets ${WEEKDAY_NAMES[at.getDay()]} ${clockTime(at)}`
-			: `resets ${at.getDate()} ${MONTH_NAMES[at.getMonth()]}`;
+			? `resets ${weekday} ${time}`
+			: `resets ${day} ${month}`;
 	return {
 		text,
-		title: `Resets ${shortDate(at)} ${at.getFullYear()}, ${clockTime(at)} (in ${formatDuration(resetMs)})`,
+		title: `Resets ${weekday} ${day} ${month} ${at.year}, ${time} (in ${formatDuration(resetMs)})`,
 	};
 }
 

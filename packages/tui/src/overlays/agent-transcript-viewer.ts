@@ -14,16 +14,14 @@
  * same append path over the host's byte-capped transcript reads.
  */
 import type * as fs from "node:fs";
-import type { AgentTool } from "@oh-my-pi/pi-agent-core";
 import type { TspSpan, TspTone } from "@oh-my-pi/pi-wire";
-import type { Component, TUI } from "../tui";
+import type { Component } from "../tui";
 import { Editor } from "../components/editor";
 import { matchesKey } from "../keys";
 import { routeSgrMouseInput } from "../mouse";
 import { formatDuration, formatNumber, logger } from "@oh-my-pi/pi-utils";
 import { formatKeyHint, formatKeyHints, type KeyId } from "../app-keybindings";
 import { editorKey } from "../chrome/keybinding-hints";
-import type { MessageRenderer } from "../chat/extension-types";
 import type { AgentLifecycleLike } from "./agent-hub-types";
 import type { AgentHubRegistry, AgentStatus } from "./agent-hub-types";
 import type { SessionMessageEntryLike } from "../chat/transcript-entry";
@@ -31,7 +29,7 @@ import type { ObservableSession, SessionObserverRegistry } from "./session-obser
 import { getEditorTheme, theme } from "../theme/theme";
 import { matchesSelectDown, matchesSelectUp } from "../keybinding-matchers";
 import type { AgentHubRemote } from "./agent-hub";
-import { ChatTranscriptBuilder } from "../chat/chat-transcript-builder";
+import { ChatTranscriptBuilder, type ChatTranscriptBuilderDeps } from "../chat/chat-transcript-builder";
 import {
 	TranscriptBrowser,
 	type TranscriptBrowserFrame,
@@ -53,7 +51,8 @@ export interface AgentTranscriptSource {
 	parseEntries(text: string): AgentTranscriptEntry[];
 }
 
-export interface AgentTranscriptViewerDeps {
+/** The transcript builder's deps (without `linkTargets`) plus the viewer's own. */
+export interface AgentTranscriptViewerDeps extends Omit<ChatTranscriptBuilderDeps, "linkTargets"> {
 	agentId: string;
 	transcript: AgentTranscriptSource;
 	/** Persisted entry to reveal on first paint when opened from an activity row. */
@@ -65,18 +64,9 @@ export interface AgentTranscriptViewerDeps {
 	observers?: SessionObserverRegistry;
 	/** Revive+prompt path for messageable local agents. Lazy to avoid touching the global. */
 	lifecycle?: () => AgentLifecycleLike;
-	ui: TUI;
-	getTool?: (name: string) => AgentTool | undefined;
-	/** Whether the active registry entry came from a built-in factory. */
-	isBuiltInTool?: (name: string) => boolean;
-	getMessageRenderer?: (customType: string) => MessageRenderer | undefined;
-	cwd: string;
-	hideThinkingBlock?: () => boolean;
-	proseOnlyThinking?: () => boolean;
 	expandKeys: KeyId[];
 	/** Keys that toggle the whole hub closed (app.agents.hub + app.session.observe). */
 	hubKeys: KeyId[];
-	requestRender: () => void;
 	/** Close just this viewer (Esc), returning to the hub table. */
 	onClose: () => void;
 	/** Close this viewer AND the hub (hub-toggle keys). */
@@ -190,16 +180,7 @@ export class AgentTranscriptViewer implements Component {
 	constructor(deps: AgentTranscriptViewerDeps) {
 		this.#deps = deps;
 		this.#initialEntryId = deps.initialEntryId;
-		this.#builder = new ChatTranscriptBuilder({
-			ui: deps.ui,
-			getTool: deps.getTool,
-			isBuiltInTool: deps.isBuiltInTool,
-			getMessageRenderer: deps.getMessageRenderer,
-			cwd: deps.cwd,
-			hideThinkingBlock: deps.hideThinkingBlock,
-			proseOnlyThinking: deps.proseOnlyThinking,
-			requestRender: deps.requestRender,
-		});
+		this.#builder = new ChatTranscriptBuilder(deps);
 		this.#browser = new TranscriptBrowser({
 			getHeight: () => this.#deps.ui.terminal?.rows || process.stdout.rows || 40,
 			frame: context => this.#frame(context),

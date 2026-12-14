@@ -1,5 +1,3 @@
-import type { ToolDisplayState } from "../chrome/tool-activity";
-import { chatTranscriptDisplayPreferences } from "../chat/display-preferences";
 /**
  * Fullscreen esc-esc rewind selector.
  *
@@ -31,7 +29,6 @@ import { chatTranscriptDisplayPreferences } from "../chat/display-preferences";
  * surface of the transcript's own blocks with `pick`/`drop` marks in place of
  * the dotted outline (see `describeScreen`).
  */
-import type { AgentTool } from "@oh-my-pi/pi-agent-core";
 import {
 	type Component,
 	Input,
@@ -39,15 +36,13 @@ import {
 	padding,
 	routeSgrMouseInput,
 	sliceByColumn,
-	type TUI,
 	truncateToWidth,
 	visibleWidth,
 } from "../index";
-import type { MessageRenderer } from "../chat/extension-types";
-import { recentTranscriptEntries, type TranscriptEntryLike as TranscriptEntry } from "../chat/transcript-entry";
+import type { TranscriptEntryLike as TranscriptEntry } from "../chat/transcript-entry";
 import { theme } from "../theme/theme";
 import { matchesAppToolsExpand, matchesSelectCancel, matchesSelectDown, matchesSelectUp } from "../keybinding-matchers";
-import { ChatTranscriptBuilder } from "../chat/chat-transcript-builder";
+import type { ChatTranscriptBuilder, ChatTranscriptBuilderDeps } from "../chat/chat-transcript-builder";
 import { TranscriptBrowser, type TranscriptBrowserFrame } from "../chat/transcript-browser";
 import { padToWidth } from "../render/utils";
 import { expandKeyHint } from "../render/render-utils";
@@ -68,7 +63,8 @@ import { kbd, node, span, text } from "../native/describe";
 import type { DescribeContext, NativeChild, NativeNode, NativeScreen, NativeUiEvent } from "../native/node";
 import { actionBar, actionButton, actionHint, hintsRow } from "../native/overlay";
 import { isNativeRendering } from "../native/state";
-import { collectBlocks, targetCopy } from "./copy-selector";
+import { collectBlocks, targetCopy } from "../chat/transcript-copy";
+import { TranscriptReplay } from "../chat/transcript-replay";
 
 /** One alternate branch at a divergence: its root and message path root → most-recent leaf. */
 export interface BranchVariantPath {
@@ -76,17 +72,7 @@ export interface BranchVariantPath {
 	entries: TranscriptEntry[];
 }
 
-export interface RewindSelectorDeps {
-	ui: TUI;
-	getTool?: (name: string) => AgentTool | undefined;
-	/** Whether the active registry entry came from a built-in factory. */
-	isBuiltInTool?: (name: string) => boolean;
-	getMessageRenderer?: (customType: string) => MessageRenderer | undefined;
-	cwd: string;
-	hideThinkingBlock?: () => boolean;
-	proseOnlyThinking?: () => boolean;
-	linkTargets?: ReadonlyMap<string, string>;
-	requestRender: () => void;
+export interface RewindSelectorDeps extends ChatTranscriptBuilderDeps {
 	/** Sibling branch paths of `entryId`'s turn (excluding the turn itself). */
 	siblingPaths?: (entryId: string) => BranchVariantPath[];
 	/** Rewind the session to `entryId` (a message entry anywhere in the tree). */
@@ -159,15 +145,13 @@ const STRIP_GAP = 2;
 const SLIDE_MS = 160;
 
 export class RewindSelectorComponent implements Component {
-	#builder: ChatTranscriptBuilder;
+	#replay: TranscriptReplay;
 	#browser: TranscriptBrowser;
-	#targets: OutlineTarget[] = [];
 	#selected = 0;
 	/** Per-main-target "renders at least one non-blank row", refreshed each frame. */
 	#mainVisible: boolean[] | undefined;
 	/** Same, for the active sibling column. */
 	#siblingVisible: boolean[] | undefined;
-	#toolDisplayState: ToolDisplayState = chatTranscriptDisplayPreferences.toolState;
 
 	// Branch strip: present when the selected turn has sibling branches.
 	// Column 0 is the current path; siblings follow in tree order.
@@ -180,10 +164,6 @@ export class RewindSelectorComponent implements Component {
 	#slide: { from: number; to: number; startedAt: number } | undefined;
 	#slideTimer: NodeJS.Timeout | undefined;
 
-	/** Whole branch; the selector may currently replay only its tail. */
-	#entries: TranscriptEntry[];
-	/** True while older history is still unreplayed. */
-	#truncated = false;
 	/** Filter field while the filter prompt is open; undefined shows the full transcript. */
 	#filterInput: Input | undefined;
 	/** Filter query while the filter prompt is open; undefined shows the full transcript. */
@@ -203,11 +183,8 @@ export class RewindSelectorComponent implements Component {
 		entries: TranscriptEntry[],
 		private readonly deps: RewindSelectorDeps,
 	) {
-		this.#entries = entries;
-		const tail = recentTranscriptEntries(entries);
-		this.#truncated = tail.length < entries.length;
-		this.#builder = this.#replay(tail);
-		this.#selected = Math.max(0, this.#targets.length - 1);
+		this.#replay = new TranscriptReplay(entries, deps);
+		this.#selected = Math.max(0, this.#replay.targets.length - 1);
 		this.#browser = new TranscriptBrowser({
 			getHeight: () => this.deps.ui.terminal?.rows || process.stdout.rows || 40,
 			frame: context => this.#frame(context.contentWidth),
@@ -216,49 +193,21 @@ export class RewindSelectorComponent implements Component {
 
 	/** Number of selectable rewind points on the current path; hosts skip mounting when zero. */
 	get targetCount(): number {
-		return this.#targets.length;
-	}
-
-	#newBuilder(): ChatTranscriptBuilder {
-		const builder = new ChatTranscriptBuilder({
-			ui: this.deps.ui,
-			getTool: this.deps.getTool,
-			isBuiltInTool: this.deps.isBuiltInTool,
-			getMessageRenderer: this.deps.getMessageRenderer,
-			cwd: this.deps.cwd,
-			hideThinkingBlock: this.deps.hideThinkingBlock,
-			proseOnlyThinking: this.deps.proseOnlyThinking,
-			linkTargets: this.deps.linkTargets,
-			requestRender: this.deps.requestRender,
-		});
-		builder.setToolDisplayState(this.#toolDisplayState);
-		return builder;
-	}
-
-	/** Build a transcript for `entries` and adopt its targets. */
-	#replay(entries: TranscriptEntry[]): ChatTranscriptBuilder {
-		const builder = this.#newBuilder();
-		this.#targets = appendOutlineEntries(builder, entries);
-		return builder;
+		return this.#replay.targets.length;
 	}
 
 	/** Replay the whole branch, keeping the main outline on the same turn. */
 	#loadFullHistory(): void {
-		if (!this.#truncated) return;
-		const selectedId = this.#targets[this.#selected]?.turnId;
-		const previous = this.#builder;
-		this.#builder = this.#replay(this.#entries);
-		previous.dispose();
-		this.#truncated = false;
+		const restored = this.#replay.loadFull(this.#selected);
+		if (restored === undefined) return;
 		this.#mainVisible = undefined;
 		this.#mainRows = [];
-		const restored = selectedId ? this.#targets.findIndex(target => target.turnId === selectedId) : -1;
-		this.#selected = restored >= 0 ? restored : Math.max(0, this.#targets.length - 1);
+		this.#selected = restored;
 		this.deps.requestRender();
 	}
 
 	invalidate(): void {
-		this.#builder.container.invalidate();
+		this.#replay.builder.container.invalidate();
 		for (const columns of this.#variantCache.values()) {
 			for (const column of columns) column.builder.container.invalidate();
 		}
@@ -267,7 +216,7 @@ export class RewindSelectorComponent implements Component {
 
 	dispose(): void {
 		this.#stopSlide();
-		this.#builder.dispose();
+		this.#replay.dispose();
 		for (const columns of this.#variantCache.values()) {
 			for (const column of columns) column.builder.dispose();
 		}
@@ -280,14 +229,14 @@ export class RewindSelectorComponent implements Component {
 
 	/** Sibling columns for the selected turn, built lazily and cached per divergence. */
 	#stripColumns(): SiblingColumn[] {
-		const target = this.#targets[this.#selected];
+		const target = this.#replay.targets[this.#selected];
 		if (!target || !this.deps.siblingPaths) return [];
 		const cached = this.#variantCache.get(target.turnId);
 		if (cached) return cached;
 		const columns: SiblingColumn[] = [];
 		for (const sibling of this.deps.siblingPaths(target.turnId)) {
 			if (sibling.entries.length === 0) continue;
-			const builder = this.#newBuilder();
+			const builder = this.#replay.newBuilder();
 			const targets = appendOutlineEntries(builder, sibling.entries);
 			const firstUser = sibling.entries.find(isUserTurnEntry);
 			const label = (firstUser && userTurnLabel(firstUser)) || sibling.rootId;
@@ -302,7 +251,7 @@ export class RewindSelectorComponent implements Component {
 		if (this.#activeVariant > 0) {
 			return this.#stripColumns()[this.#activeVariant - 1]?.targets[this.#siblingSelected];
 		}
-		return this.#targets[this.#selected];
+		return this.#replay.targets[this.#selected];
 	}
 
 	#slideTo(variant: number): void {
@@ -433,7 +382,7 @@ export class RewindSelectorComponent implements Component {
 
 	/** Enter while filtering: rewind to the selection when it matches. */
 	#selectFiltered(): void {
-		const target = this.#filterMatches().includes(this.#selected) ? this.#targets[this.#selected] : undefined;
+		const target = this.#filterMatches().includes(this.#selected) ? this.#replay.targets[this.#selected] : undefined;
 		if (target) this.deps.onSelect(target.entryId);
 	}
 
@@ -444,10 +393,10 @@ export class RewindSelectorComponent implements Component {
 	}
 
 	#cycleToolDisplayState(): void {
-		this.#builder.cycleToolDisplayState();
-		this.#toolDisplayState = this.#builder.toolDisplayState;
+		this.#replay.cycleToolDisplayState();
+		const state = this.#replay.toolDisplayState;
 		for (const columns of this.#variantCache.values()) {
-			for (const column of columns) column.builder.setToolDisplayState(this.#toolDisplayState);
+			for (const column of columns) column.builder.setToolDisplayState(state);
 		}
 		this.deps.requestRender();
 	}
@@ -511,7 +460,7 @@ export class RewindSelectorComponent implements Component {
 	}
 
 	#stepFiltered(delta: -1 | 1, userTurnsOnly: boolean): void {
-		const matches = this.#filterMatches().filter(index => !userTurnsOnly || this.#targets[index]!.isUserTurn);
+		const matches = this.#filterMatches().filter(index => !userTurnsOnly || this.#replay.targets[index]!.isUserTurn);
 		const next =
 			delta < 0 ? matches.findLast(index => index < this.#selected) : matches.find(index => index > this.#selected);
 		if (next === undefined) return;
@@ -535,11 +484,11 @@ export class RewindSelectorComponent implements Component {
 				? new RegExp(`(?<![\\p{L}\\p{N}_])${RegExp.escape(word)}(?![\\p{L}\\p{N}_])`, "u")
 				: new RegExp(RegExp.escape(word), "u"),
 		);
-		if (isNativeRendering() && this.#nativeTexts?.targets !== this.#targets) {
+		if (isNativeRendering() && this.#nativeTexts?.targets !== this.#replay.targets) {
 			this.#nativeTexts = {
-				targets: this.#targets,
+				targets: this.#replay.targets,
 				// Turn text plus its commands and tool output, like the expanded rendered rows.
-				texts: this.#targets.map(target => {
+				texts: this.#replay.targets.map(target => {
 					const blocks = collectBlocks(target.entries);
 					const parts = [targetCopy(target, blocks).content, ...blocks.map(block => block.content)];
 					return parts.join("\n").toLowerCase();
@@ -547,9 +496,9 @@ export class RewindSelectorComponent implements Component {
 			};
 		}
 		const matches: number[] = [];
-		for (let index = 0; index < this.#targets.length; index++) {
+		for (let index = 0; index < this.#replay.targets.length; index++) {
 			if (!this.#isMainSelectable(index)) continue;
-			const target = this.#targets[index]!;
+			const target = this.#replay.targets[index]!;
 			const texts = isNativeRendering()
 				? [this.#nativeTexts?.texts[index] ?? ""]
 				: this.#mainRows.slice(target.start, target.end).map(rows => {
@@ -591,21 +540,20 @@ export class RewindSelectorComponent implements Component {
 	 * `accept`; stepping above the replayed tail loads the earlier history first.
 	 */
 	#move(delta: -1 | 1, accept: (target: OutlineTarget) => boolean): void {
-		let index = this.#selected + delta;
-		while (index >= 0 && index < this.#targets.length) {
-			if (this.#isMainSelectable(index) && accept(this.#targets[index]!)) {
-				this.#selected = index;
-				this.#activeVariant = 0;
-				this.#siblingSelected = 0;
-				this.#stopSlide();
-				this.deps.requestRender();
-				return;
-			}
-			index += delta;
-		}
-		if (delta < 0 && this.#truncated) {
+		const next = this.#replay.step(
+			this.#selected,
+			delta,
+			index => this.#isMainSelectable(index) && accept(this.#replay.targets[index]!),
+		);
+		if (next === "load") {
 			this.#loadFullHistory();
 			this.#move(delta, accept);
+		} else if (next !== undefined) {
+			this.#selected = next;
+			this.#activeVariant = 0;
+			this.#siblingSelected = 0;
+			this.#stopSlide();
+			this.deps.requestRender();
 		}
 	}
 
@@ -631,16 +579,16 @@ export class RewindSelectorComponent implements Component {
 
 	/** The page's blocks, marked for the current outline. */
 	#page(): NativeChild[] {
-		const blocks = this.#builder.container.children;
+		const blocks = this.#replay.builder.container.children;
 		const page: NativeChild[] = [];
 		const filter = this.#filter;
 		if (filter !== undefined) {
 			// Only the matching turns of the current path, like the filtered frame.
 			const matches = this.#filterMatches();
 			for (const index of matches) {
-				const target = this.#targets[index]!;
+				const target = this.#replay.targets[index]!;
 				const picked = index === this.#selected;
-				if (picked) page.push(this.#caption(this.#targets, index, "main"));
+				if (picked) page.push(this.#caption(this.#replay.targets, index, "main"));
 				for (let i = target.start; i < target.end; i++)
 					page.push(this.#marked(blocks[i]!, picked ? "pick" : undefined));
 			}
@@ -649,11 +597,11 @@ export class RewindSelectorComponent implements Component {
 			}
 			return page;
 		}
-		if (this.#truncated) page.push(EARLIER_TURNS);
+		if (this.#replay.truncated) page.push(EARLIER_TURNS);
 		const columns = this.#stripColumns();
-		const anchor = this.#targets[this.#selected];
+		const anchor = this.#replay.targets[this.#selected];
 		if (columns.length === 0 || !anchor) {
-			this.#markRun(page, blocks, 0, this.#targets, this.#selected, "main");
+			this.#markRun(page, blocks, 0, this.#replay.targets, this.#selected, "main");
 			return page;
 		}
 		// Shared history above the fork at full width, then the branches side by side.
@@ -664,7 +612,7 @@ export class RewindSelectorComponent implements Component {
 			current,
 			blocks,
 			anchor.start,
-			this.#targets,
+			this.#replay.targets,
 			this.#activeVariant === 0 ? this.#selected : -1,
 			"main",
 		);
@@ -760,8 +708,8 @@ export class RewindSelectorComponent implements Component {
 	describe(_cx: DescribeContext): NativeNode {
 		const filter = this.#filter;
 		const columns = filter === undefined ? this.#stripColumns() : [];
-		const memo = `${this.#selected}|${this.#activeVariant}|${this.#siblingSelected}|${this.#truncated}|${columns.length}|${filter ?? "\0"}`;
-		if (this.#bar?.memo === memo && this.#bar.targets === this.#targets) return this.#bar.node;
+		const memo = `${this.#selected}|${this.#activeVariant}|${this.#siblingSelected}|${this.#replay.truncated}|${columns.length}|${filter ?? "\0"}`;
+		if (this.#bar?.memo === memo && this.#bar.targets === this.#replay.targets) return this.#bar.node;
 
 		const title = text([span(`${theme.icon.rewind} `, "accent"), span("Rewind", "strong")], { wrap: "none" });
 		const upDown = actionHint(["tui.select.up", "tui.select.down"], "step");
@@ -770,7 +718,7 @@ export class RewindSelectorComponent implements Component {
 		if (filter === undefined) {
 			const column = columns[this.#activeVariant - 1];
 			const at = column ? this.#siblingSelected : this.#selected;
-			const of = column ? column.targets.length : this.#targets.length;
+			const of = column ? column.targets.length : this.#replay.targets.length;
 			children = [
 				title,
 				text([span(`${at + 1}/${of}`, "dim")], { wrap: "none" }),
@@ -778,7 +726,7 @@ export class RewindSelectorComponent implements Component {
 					upDown,
 					{ keys: ["left", "right"], label: columns.length > 0 ? "branches" : "user turns" },
 					{ keys: ["f"], label: "filter" },
-					this.#truncated ? { keys: ["a"], label: "earlier turns" } : undefined,
+					this.#replay.truncated ? { keys: ["a"], label: "earlier turns" } : undefined,
 				]),
 				actionBar([null, actionButton("Cancel", "cancel", { keys: "escape" }), rewind]),
 			];
@@ -801,7 +749,7 @@ export class RewindSelectorComponent implements Component {
 			];
 		}
 		const root = node("row", { role: "omp.rewind.bar", gap: "md", align: "center", wrap: true }, children);
-		this.#bar = { memo, targets: this.#targets, node: root };
+		this.#bar = { memo, targets: this.#replay.targets, node: root };
 		return root;
 	}
 
@@ -829,8 +777,8 @@ export class RewindSelectorComponent implements Component {
 	#frame(contentWidth: number): TranscriptBrowserFrame {
 		// The outline consumes two columns each side ("┆ " / " ┆"), unselected
 		// rows a matching two-column left gutter so blocks never shift while stepping.
-		const children = this.#builder.container.children;
-		const prepared = this.#browser.prepareOutline(children, this.#targets, this.#selected, contentWidth);
+		const children = this.#replay.builder.container.children;
+		const prepared = this.#browser.prepareOutline(children, this.#replay.targets, this.#selected, contentWidth);
 		this.#mainVisible = prepared.visible;
 		this.#mainRows = prepared.childRows;
 		if (prepared.selected !== this.#selected) {
@@ -849,16 +797,16 @@ export class RewindSelectorComponent implements Component {
 				? this.#renderStrip(prepared.childRows, columns, contentWidth)
 				: this.#browser.composeOutline({
 						children,
-						targets: this.#targets,
+						targets: this.#replay.targets,
 						selected: this.#selected,
 						columnWidth: contentWidth,
 						prepared,
 					}).column;
-		const position = this.#targets.length > 0 ? `${this.#selected + 1}/${this.#targets.length}  ` : "";
+		const position = this.#replay.targets.length > 0 ? `${this.#selected + 1}/${this.#replay.targets.length}  ` : "";
 		const upDown = editorKeys("tui.select.up", "tui.select.down");
 		const leftRight = formatKeyHints(["left", "right"]);
 		const lateral = columns.length > 0 ? `${leftRight} branches` : `${leftRight} user turns`;
-		const keys = `${upDown} step  ${lateral}  ${formatKeyHint("f")} filter  ${formatKeyHint("enter")} rewind  ${this.#truncated ? `${formatKeyHint("a")} earlier turns  ` : ""}${expandKeyHint()} tool display  ${editorKey("tui.select.cancel")} cancel`;
+		const keys = `${upDown} step  ${lateral}  ${formatKeyHint("f")} filter  ${formatKeyHint("enter")} rewind  ${this.#replay.truncated ? `${formatKeyHint("a")} earlier turns  ` : ""}${expandKeyHint()} tool display  ${editorKey("tui.select.cancel")} cancel`;
 		return {
 			header: [this.#header()],
 			body: {
@@ -883,7 +831,7 @@ export class RewindSelectorComponent implements Component {
 		const rows: (readonly string[])[] = [];
 		const targets: OutlineTarget[] = [];
 		for (const index of matches) {
-			const target = this.#targets[index]!;
+			const target = this.#replay.targets[index]!;
 			const start = rows.length;
 			rows.push(...childRows.slice(target.start, target.end));
 			targets.push({ ...target, start, end: rows.length });
@@ -904,7 +852,7 @@ export class RewindSelectorComponent implements Component {
 				anchor:
 					composed.selStart >= 0
 						? {
-								id: `rewind:filter:${query}:${this.#targets[this.#selected]?.turnId ?? this.#selected}`,
+								id: `rewind:filter:${query}:${this.#replay.targets[this.#selected]?.turnId ?? this.#selected}`,
 								start: composed.selStart,
 								end: composed.selEnd,
 							}
@@ -932,7 +880,7 @@ export class RewindSelectorComponent implements Component {
 	 * strip of half-width branch columns (current path first, siblings after).
 	 */
 	#renderStrip(mainRows: (readonly string[])[], columns: SiblingColumn[], contentWidth: number): ComposedColumn {
-		const anchor = this.#targets[this.#selected]!;
+		const anchor = this.#replay.targets[this.#selected]!;
 		const colWidth = Math.max(24, Math.floor((contentWidth - STRIP_GAP) / 2));
 		const count = columns.length + 1;
 
@@ -941,10 +889,10 @@ export class RewindSelectorComponent implements Component {
 
 		// Column 0: the current path from the fork down, re-rendered at column width.
 		const suffixRows = this.#browser.renderOutlineRows(
-			this.#builder.container.children.slice(anchor.start),
+			this.#replay.builder.container.children.slice(anchor.start),
 			colWidth,
 		);
-		const suffixTargets = this.#targets.slice(this.#selected).map(target => ({
+		const suffixTargets = this.#replay.targets.slice(this.#selected).map(target => ({
 			...target,
 			start: target.start - anchor.start,
 			end: target.end - anchor.start,

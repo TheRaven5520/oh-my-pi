@@ -79,10 +79,10 @@ export function clockParts(ms: number): ClockParts {
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/** `HH:MM:SS`, or `Mon D HH:MM:SS` with `withDate`. */
-export function formatClockTime(ms: number, options: { withDate?: boolean } = {}): string {
+/** `HH:MM:SS` (`HH:MM` with `seconds: false`), prefixed `Mon D ` with `withDate`. */
+export function formatClockTime(ms: number, options: { withDate?: boolean; seconds?: boolean } = {}): string {
 	const p = clockParts(ms);
-	const time = `${p.hour}:${p.minute}:${p.second}`;
+	const time = options.seconds === false ? `${p.hour}:${p.minute}` : `${p.hour}:${p.minute}:${p.second}`;
 	if (!options.withDate) return time;
 	return `${MONTHS[Number(p.month) - 1] ?? p.month} ${Number(p.day)} ${time}`;
 }

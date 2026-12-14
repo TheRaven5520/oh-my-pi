@@ -13,6 +13,11 @@
 - `omp central --focus` keeps a repeated message (e.g. a second "ok") marked queued until its own copy reaches the chat, matched by text and a timestamp no earlier than 15 s before the send, each sent turn clearing one queued echo.
 - Central focus mode (`CentralFocusOptions`): a single-chat view that renders only assistant reply text through the normal transcript builder, keeps Central's question forms, and adds a prefixed composer with local slash commands. It keeps the last view and draft and shows `not responding; retrying` while the chat does not answer, is unlisted, or is restarting.
 
+### Changed
+- The `/copy` picker's turn times and the usage dashboard's `resets 18:00` / `resets Tue 18:00` labels now follow `display.timeZone`, like other clock times; they used the process time zone. `formatClockTime` takes `seconds: false` for `HH:MM`.
+- Central renders only a chat's new messages when its transcript grows, instead of rebuilding the whole transcript on every new message; a reload whose earlier messages changed (or whose capped window moved) still rebuilds.
+- The copy and rewind pickers share one transcript replay (`chat/transcript-replay.ts`); the turn block and clipboard helpers (`collectBlocks`, `targetCopy`, `turnPreview`, `CopyBlock`) moved from `overlays/copy-selector` to `chat/transcript-copy.ts`. `CopySelectorDeps`, `RewindSelectorDeps` and `AgentTranscriptViewerDeps` extend `ChatTranscriptBuilderDeps`.
+
 ### Fixed
 - Typing `8)` or `8-)` (as in a numbered list) no longer turns into 😎; `B)` and `B-)` still do.
 - Scrolling back to the live chat repaints the borrowed screen rows and appends new output without rewriting unchanged transcript history.
