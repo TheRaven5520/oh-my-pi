@@ -695,6 +695,7 @@ export class TurnRecovery {
 			branchById.set(entry.id, entry);
 		}
 		const retryErrors: RetryErrorUpdate[] = [];
+		let changesModelContext = false;
 		for (const pending of this.#pendingRetryErrors) {
 			let entry = branchById.get(pending.entryId);
 			if (entry?.type !== "message" || entry.message.role !== "assistant") {
@@ -737,6 +738,10 @@ export class TurnRecovery {
 				};
 			}
 			entry.message.retryRecovery = retryRecovery;
+			// Session context already drops an empty error turn, so its stamp only
+			// changes the transcript badge; on any other turn it also drops the turn
+			// from the model context a resume rebuilds.
+			if (!isEmptyErrorTurn(entry.message)) changesModelContext = true;
 			retryErrors.push({
 				entryId: entry.id,
 				persistenceKey: pending.persistenceKey,
@@ -744,8 +749,13 @@ export class TurnRecovery {
 				retryRecovery,
 			});
 		}
-		if (retryErrors.length > 0) {
+		// Badge-only stamps ride the next full write (at the latest the agent's
+		// idle point) instead of rewriting the whole session per recovery; a
+		// stamp that changes resumed model context persists now.
+		if (changesModelContext) {
 			await this.#host.sessionManager.rewriteEntries();
+		} else if (retryErrors.length > 0) {
+			this.#host.sessionManager.deferEntryMetadataRewrite();
 		}
 		return retryErrors;
 	}

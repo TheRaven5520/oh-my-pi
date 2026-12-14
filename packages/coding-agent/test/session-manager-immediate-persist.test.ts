@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import type { AssistantRetryRecovery } from "@oh-my-pi/pi-ai";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { MemorySessionStorage, type WriteTextAtomicOptions } from "@oh-my-pi/pi-coding-agent/session/session-storage";
@@ -315,6 +316,42 @@ describe("SessionManager JSONL software-crash durability", () => {
 						entry.message.content === "queued before assistant",
 				),
 		).toBe(true);
+	});
+
+	it("writes a deferred metadata stamp on the synchronous exit flush", () => {
+		const cwd = makeTempDir("@pi-deferred-stamp-cwd-");
+		const manager = SessionManager.create(cwd, path.join(cwd, "sessions"));
+		const sessionFile = manager.getSessionFile();
+		if (!sessionFile) throw new Error("Expected a persisted session file path");
+		manager.appendMessage({ role: "user", content: "retry me", timestamp: Date.now() });
+		const assistantId = manager.appendMessage(assistantMessage("superseded turn"));
+		const entry = manager.getEntries().find(candidate => candidate.id === assistantId);
+		if (entry?.type !== "message" || entry.message.role !== "assistant") {
+			throw new Error("Expected the assistant entry");
+		}
+		const retryRecovery: AssistantRetryRecovery = {
+			kind: "auto-retry",
+			status: "superseded",
+			attempt: 1,
+			recovery: "plain",
+			note: "error; retried",
+		};
+		const stampOnDisk = () => {
+			const message = readJsonl(sessionFile).find(line => line.id === assistantId)?.message;
+			return message && typeof message === "object" && "retryRecovery" in message
+				? message.retryRecovery
+				: undefined;
+		};
+
+		entry.message.retryRecovery = retryRecovery;
+		manager.deferEntryMetadataRewrite();
+		// Later turns keep appending incrementally; the stamp waits for a full write.
+		manager.appendMessage({ role: "user", content: "next turn", timestamp: Date.now() });
+		expect(stampOnDisk()).toBeUndefined();
+
+		// Exit hooks (postmortem, dispose, Ctrl+C) end in flushSync.
+		manager.flushSync();
+		expect(stampOnDisk()).toEqual(retryRecovery);
 	});
 
 	it("lets explicit rewrites materialize pre-assistant entries", async () => {

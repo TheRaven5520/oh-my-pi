@@ -217,8 +217,8 @@ describe("AgentSession retry recovery", () => {
 		});
 
 		await session.prompt("Trigger account rate limit recovery");
+		// No flush: the deferred badge on the rate-limited turn must be durable once idle.
 		await session.waitForIdle();
-		await sessionManager.flush();
 
 		return { session, sessionManager, retryEndEvents, requestedKeys };
 	}
@@ -227,8 +227,17 @@ describe("AgentSession retry recovery", () => {
 		const model = getBundledModel("anthropic", "claude-sonnet-4-5");
 		if (!model) throw new Error("Expected bundled Anthropic test model to exist");
 		authStorage.keys.setRuntime("anthropic", "test-key");
+		// A failed turn with content: its recovered stamp drops it from the model
+		// context, so the stamp is rewritten before auto_retry_end is delivered.
 		const mock = createMockModel({
-			responses: [{ throw: RETRIABLE_SERVER_ERROR }, { content: ["Recovered after retry."], stopReason: "stop" }],
+			responses: [
+				{
+					content: [{ type: "thinking", thinking: "partial plan" }],
+					stopReason: "error",
+					errorMessage: SOCKET_CLOSE_MID_STREAM,
+				},
+				{ content: ["Recovered after retry."], stopReason: "stop" },
+			],
 		});
 		const agent = new Agent({
 			getApiKey: requestedModel => modelRegistry.resolver(requestedModel, agent.sessionId),

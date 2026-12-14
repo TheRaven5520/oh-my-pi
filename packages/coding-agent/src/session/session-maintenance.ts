@@ -1809,7 +1809,8 @@ export class SessionMaintenance {
 				const entry = getLatestCompactionEntry(this.#host.sessionManager.getBranch());
 				if (entry) {
 					entry.warning = warning;
-					await this.#host.sessionManager.rewriteEntries();
+					// Display-only badge: its rewrite waits for the next full write or idle point.
+					this.#host.sessionManager.deferEntryMetadataRewrite();
 				}
 				this.#host.emitNotice("warning", warning, "compaction");
 				return COMPACTION_CHECK_BLOCK_AUTOMATIC_CONTINUATION;
@@ -4240,7 +4241,8 @@ export class SessionMaintenance {
 						const stampEntry = getLatestCompactionEntry(this.#host.sessionManager.getBranch());
 						if (stampEntry) {
 							stampEntry.warning = deadEndWarning;
-							await this.#host.sessionManager.rewriteEntries();
+							// Display-only badge: its rewrite waits for the next full write or idle point.
+							this.#host.sessionManager.deferEntryMetadataRewrite();
 						}
 					}
 					// A successful frame rescue rewrote history and activated a new
@@ -4922,7 +4924,8 @@ export class SessionMaintenance {
 			const stampEntry = getLatestCompactionEntry(this.#host.sessionManager.getBranch()) ?? savedCompactionEntry;
 			if (stampEntry) {
 				stampEntry.warning = deadEndWarning;
-				await this.#host.sessionManager.rewriteEntries();
+				// Display-only badge: its rewrite waits for the next full write or idle point.
+				this.#host.sessionManager.deferEntryMetadataRewrite();
 			}
 		}
 
