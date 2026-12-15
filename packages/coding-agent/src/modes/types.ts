@@ -291,7 +291,7 @@ export interface InteractiveModeContext {
 	/** Restart the CLI and reopen this exact persisted session/branch. */
 	refresh(): Promise<void>;
 	shutdown(): Promise<void>;
-	/** Tear down like {@link shutdown}, then relaunch the CLI with the original launch flags, resuming this session. */
+	/** Checkpoint like a forced age refresh (no grace window), tear down like {@link shutdown}, then relaunch the CLI with the original launch flags, resuming this session. */
 	restart(): Promise<void>;
 	/** Request graceful shutdown at the next fully settled boundary, including background turns. */
 	requestShutdown(): void;

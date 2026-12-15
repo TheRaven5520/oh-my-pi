@@ -5,6 +5,7 @@ import {
 	type AgeRefreshCheckpoint,
 	type AgeRefreshRestoreHost,
 	findPendingAgeRefreshCheckpoint,
+	formatAgeRefreshPrompt,
 	restoreAgeRefreshCheckpoint,
 } from "@oh-my-pi/pi-coding-agent/modes/age-refresh-checkpoint";
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
@@ -125,6 +126,31 @@ describe("age refresh checkpoint", () => {
 		await restoreAgeRefreshCheckpoint(checkpoint({ stopped: STOPPED, asks: ASKS }), host);
 		expect(events).toEqual(["marked", "reopen call_9", "prompt"]);
 		expect(host.warn).toHaveBeenCalledWith(expect.stringContaining("no job slot"));
+	});
+
+	it("/restart restores the same way and sends the same inventory prompt under a [Restart] heading", async () => {
+		const { host, events } = fakeHost();
+		const sent: string[] = [];
+		host.submitPrompt = vi.fn(async (text: string) => {
+			sent.push(text);
+			events.push("prompt");
+		});
+		const result = await restoreAgeRefreshCheckpoint(
+			checkpoint({ trigger: "restart", hardMs: 0, graceMs: 0, stopped: STOPPED, asks: ASKS, draft: DRAFT }),
+			host,
+		);
+		expect(events).toEqual(["marked", "draft", "reopen call_9", "rearm bg_1", "prompt"]);
+		const hard = formatAgeRefreshPrompt(checkpoint({ stopped: STOPPED, asks: ASKS, draft: DRAFT }))!;
+		expect(sent).toHaveLength(1);
+		const restart = sent[0]!;
+		expect(restart.split("\n")[0]).toBe(
+			"[Restart] This chat was restarted with /restart. Work still running at the restart was stopped, so no results will arrive from it:",
+		);
+		// Everything after the heading is the forced refresh's prompt, line for line.
+		expect(restart.split("\n").slice(1)).toEqual(hard.split("\n").slice(1));
+		expect(result.promptSubmitted).toBe(true);
+		// Central's age.lastRefresh reports forced age refreshes only.
+		expect(host.record).not.toHaveBeenCalled();
 	});
 
 	it("restores the newest checkpoint exactly once and skips malformed ones", () => {

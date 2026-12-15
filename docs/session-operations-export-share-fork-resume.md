@@ -412,6 +412,16 @@ selectors (`--session`, `--resume`, `--continue`, `--fork`, and foreign imports)
 It adds `--resume <current-id>` only when the session actually exists on disk;
 an in-memory or never-materialized session restarts fresh.
 
+Before teardown, a session that exists on disk gets the same checkpoint as the
+forced age refresh (see [Age refresh](central.md#age-refresh)), without its
+grace window: running work (the turn, tool calls, `!`/`$` commands, background
+jobs, subagents) is stopped at once, and the composer and every open question
+are recorded. The resumed process restores that checkpoint once: it puts the
+draft back untouched, reopens the questions without answering them, and, only
+if something was stopped, sends the same inventory prompt, headed `[Restart]`,
+listing each stopped item. A later plain `--resume` finds the checkpoint
+already restored and sends nothing.
+
 POSIX uses process-image replacement when available. Windows or a failed exec
 falls back to spawning the replacement with inherited terminal streams.
 

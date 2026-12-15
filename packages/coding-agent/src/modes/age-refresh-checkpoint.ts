@@ -1,6 +1,6 @@
 /**
- * What a forced age refresh writes into the session before the process is
- * replaced, and how the next process restores it.
+ * What a forced age refresh or `/restart` writes into the session before the
+ * process is replaced, and how the next process restores it.
  */
 import type { CentralChatLastAgeRefresh } from "@oh-my-pi/pi-tui/apps/central/types";
 import type { AskDialogDraftState } from "@oh-my-pi/pi-tui/overlays/ask-dialog";
@@ -17,6 +17,8 @@ export const AGE_REFRESH_CHECKPOINT_TYPE = "age-refresh-checkpoint";
 export const AGE_REFRESH_RESTORED_TYPE = "age-refresh-restored";
 /** Rides the aborted turn's error message. */
 export const AGE_REFRESH_ABORT_REASON = "Stopped by an automatic refresh (process age limit)";
+/** Rides the aborted turn's error message when `/restart` stopped it. */
+export const RESTART_ABORT_REASON = "Stopped by /restart";
 
 export interface AgeRefreshCheckpointAsk {
 	toolCallId: string;
@@ -31,13 +33,17 @@ export interface AgeRefreshCheckpoint {
 	version: 1;
 	id: string;
 	at: number;
+	/** Absent: a forced age refresh. `"restart"`: `/restart`, which stops running work at once (no grace window). */
+	trigger?: "restart";
+	/** The process's age when it checkpointed. */
 	ageMs: number;
+	/** The forced age limit and grace window; 0 for `/restart`. */
 	hardMs: number;
 	graceMs: number;
 	/** The composer, including images and messages that were queued but not yet sent. */
 	draft?: ComposerDraftSnapshot;
 	asks: AgeRefreshCheckpointAsk[];
-	/** Work still running when the grace window ended, which the refresh stopped. */
+	/** Work still running when the grace window ended (or at `/restart`), which was stopped. */
 	stopped: AgeRefreshInterrupted[];
 }
 
@@ -53,7 +59,9 @@ function formatAmount(value: number): string {
 export function formatAgeRefreshPrompt(checkpoint: AgeRefreshCheckpoint): string | undefined {
 	if (checkpoint.stopped.length === 0) return undefined;
 	const lines = [
-		`[Automatic refresh] This chat was force-refreshed after ${formatAmount(checkpoint.ageMs / 86_400_000)} days without a refresh, to free memory. Work still running after a ${formatAmount(checkpoint.graceMs / 60_000)}-minute wait was stopped, so no results will arrive from it:`,
+		checkpoint.trigger === "restart"
+			? "[Restart] This chat was restarted with /restart. Work still running at the restart was stopped, so no results will arrive from it:"
+			: `[Automatic refresh] This chat was force-refreshed after ${formatAmount(checkpoint.ageMs / 86_400_000)} days without a refresh, to free memory. Work still running after a ${formatAmount(checkpoint.graceMs / 60_000)}-minute wait was stopped, so no results will arrive from it:`,
 		...checkpoint.stopped.map(item => `- ${item.kind} ${item.label}${item.state ? `: ${item.state}` : ""}`),
 		"Before continuing, take inventory: check each item's real state (processes, systemd units, files, remote jobs, commits); some may have finished, or may still be running outside this chat. Don't redo completed steps. Resume or restart only what is unfinished, and stop anything orphaned that is no longer needed. Then report briefly what you found and what you resumed.",
 	];
@@ -113,6 +121,7 @@ export async function restoreAgeRefreshCheckpoint(
 	checkpoint: AgeRefreshCheckpoint,
 	host: AgeRefreshRestoreHost,
 ): Promise<{ promptSubmitted: boolean }> {
+	const restart = checkpoint.trigger === "restart";
 	const restoredLeafId = host.markRestored(checkpoint.id);
 	if (checkpoint.draft) host.restoreDraft(checkpoint.draft);
 	for (const ask of checkpoint.asks) {
@@ -121,7 +130,7 @@ export async function restoreAgeRefreshCheckpoint(
 			else host.reopenInterrupted(ask, restoredLeafId);
 		} catch (error) {
 			host.warn(
-				`A question from before the automatic refresh could not be reopened: ${error instanceof Error ? error.message : String(error)}`,
+				`A question from before ${restart ? "/restart" : "the automatic refresh"} could not be reopened: ${error instanceof Error ? error.message : String(error)}`,
 			);
 		}
 	}
@@ -133,16 +142,18 @@ export async function restoreAgeRefreshCheckpoint(
 			promptSubmitted = true;
 		} catch (error) {
 			host.warn(
-				`The automatic refresh prompt could not be sent: ${error instanceof Error ? error.message : String(error)}`,
+				`The ${restart ? "/restart" : "automatic refresh"} prompt could not be sent: ${error instanceof Error ? error.message : String(error)}`,
 			);
 		}
 	}
-	host.record({
-		trigger: "hard",
-		checkpointId: checkpoint.id,
-		promptSubmitted,
-		stopped: checkpoint.stopped.length,
-		restoredAt: Date.now(),
-	});
+	// Central's `age.lastRefresh` reports forced age refreshes only.
+	if (!restart)
+		host.record({
+			trigger: "hard",
+			checkpointId: checkpoint.id,
+			promptSubmitted,
+			stopped: checkpoint.stopped.length,
+			restoredAt: Date.now(),
+		});
 	return { promptSubmitted };
 }

@@ -114,9 +114,9 @@ describe("ask.continueAfter", () => {
 		const text = result.content[0]?.type === "text" ? result.content[0].text : "";
 		expect(text).toContain('assume "Postgres"');
 		expect(text).toContain("Do not wait or poll");
-		// The agent learns the question survives automatic refreshes but not a manual one, a restart or a crash.
-		expect(text).toContain("also across automatic age refreshes");
-		expect(text).toContain("A manual /refresh, a restart or a crash closes it unanswered");
+		// The agent learns the question survives automatic refreshes and /restart but not a manual /refresh or a crash.
+		expect(text).toContain("also across automatic age refreshes and /restart");
+		expect(text).toContain("A manual /refresh or a crash closes it unanswered");
 		expect(text).toContain("ask again if you still need the answer");
 		// The question stays open, and yields to any other prompt from now on.
 		expect(dialog.options()?.signal?.aborted).toBe(false);

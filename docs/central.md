@@ -352,6 +352,10 @@ as a new question. If the chat has moved on by the time an interrupted question
 is answered (the automatic prompt already started a turn), the answer arrives as
 a message naming its tool call instead of rewriting history.
 
+`/restart` writes the same checkpoint and restores it the same way, except that
+it stops running work at once (no grace window), its prompt begins `[Restart]`,
+and it does not set `age.lastRefresh`.
+
 ## Other hosts
 
 Central uses only explicitly configured SSH destinations; it never scans the

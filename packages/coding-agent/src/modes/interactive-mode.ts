@@ -23,6 +23,7 @@ import {
 	type CentralAgeRefreshRequest,
 	processMemory,
 	recordLastAgeRefresh,
+	runtimeAgeMs,
 	STOPPED_WORK_KINDS,
 	withRunningTurn,
 } from "../central/age-refresh";
@@ -34,6 +35,7 @@ import {
 	type AgeRefreshCheckpoint,
 	type AgeRefreshCheckpointAsk,
 	findPendingAgeRefreshCheckpoint,
+	RESTART_ABORT_REASON,
 	restoreAgeRefreshCheckpoint,
 } from "./age-refresh-checkpoint";
 import type { CompactionOutcome } from "@oh-my-pi/pi-agent-core/compaction";
@@ -2904,10 +2906,10 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.editor.disableSubmit = false;
 		// Publish native send readiness even when no user input triggers another frame.
 		this.ui.requestRender();
-		// A forced age refresh left the draft and open questions in the session for this process.
+		// A forced age refresh or /restart left the draft and open questions in the session for this process.
 		void this.#restoreAgeRefreshCheckpoint().catch(error => {
-			logger.warn("Age refresh: restoring the checkpoint failed", { error: String(error) });
-			this.showWarning(`Could not restore everything from before the automatic refresh: ${String(error)}`);
+			logger.warn("Restoring the refresh/restart checkpoint failed", { error: String(error) });
+			this.showWarning(`Could not restore everything from before the refresh or restart: ${String(error)}`);
 		});
 		void this.#sendReloadedMessage().catch(error => {
 			this.showError(`Could not send the message from before the reload: ${String(error)}`);
@@ -7509,16 +7511,21 @@ export class InteractiveMode implements InteractiveModeContext {
 		if (this.#ageDraining) return;
 		this.#ageDraining = true;
 		// Enter keeps typing in the composer; Central reads ageDraining and refuses.
+		this.#holdNewWork("This chat is about to refresh automatically; start it afterwards.");
+		this.showStatus(
+			`Refreshing automatically within ${formatDuration(graceMs)}; running work may finish, new messages stay in the composer.`,
+		);
+	}
+
+	/** Nothing new starts from here: Enter keeps the draft, queued messages return to the composer, new jobs are refused. */
+	#holdNewWork(jobRefusal: string): void {
 		this.editor.disableSubmit = true;
 		this.#abortLoopCondition();
 		this.#cancelLoopAutoSubmit();
 		this.#cancelGoalContinuation();
 		// Queued messages would start new turns; they wait in the composer instead.
 		this.#inputController.restoreQueuedMessagesToEditor({ forInterrupt: true });
-		this.session.asyncJobManager?.refuseNewJobs("This chat is about to refresh automatically; start it afterwards.");
-		this.showStatus(
-			`Refreshing automatically within ${formatDuration(graceMs)}; running work may finish, new messages stay in the composer.`,
-		);
+		this.session.asyncJobManager?.refuseNewJobs(jobRefusal);
 	}
 
 	get ageDraining(): boolean {
@@ -7543,6 +7550,34 @@ export class InteractiveMode implements InteractiveModeContext {
 			`This chat has run ${formatDuration(info.ageMs)} since its last refresh — saving and refreshing…`,
 		);
 		const memory = processMemory();
+		const { checkpoint, interrupted } = await this.#stopAndCheckpoint(
+			{ ageMs: info.ageMs, hardMs: info.hardMs, graceMs: info.graceMs },
+			AGE_REFRESH_ABORT_REASON,
+		);
+		logger.info("Age refresh (hard) checkpointed", {
+			ageMs: info.ageMs,
+			hardMs: info.hardMs,
+			graceMs: info.graceMs,
+			interrupted,
+			stopped: checkpoint.stopped.length,
+			asks: checkpoint.asks.length,
+			draft: checkpoint.draft !== undefined,
+			...memory,
+		});
+		await this.#relaunchAsRefresh(invocation);
+		// Returned: teardown failed and the error is shown; typing must not be stranded.
+		this.editor.disableSubmit = false;
+	}
+
+	/**
+	 * The handoff a forced age refresh and `/restart` write before the process is replaced:
+	 * record open questions and the composer, stop running work, then checkpoint what was
+	 * stopped so the next process restores it once and sends the inventory prompt.
+	 */
+	async #stopAndCheckpoint(
+		fields: Pick<AgeRefreshCheckpoint, "trigger" | "ageMs" | "hardMs" | "graceMs">,
+		abortReason: string,
+	): Promise<{ checkpoint: AgeRefreshCheckpoint; interrupted: AgeRefreshInterrupted[] }> {
 		const interrupted = this.ageRefreshInventory();
 		const stopped = interrupted.filter(item => STOPPED_WORK_KINDS[item.kind]);
 		// Questions first, while their dialogs still hold the unsubmitted answers.
@@ -7564,9 +7599,9 @@ export class InteractiveMode implements InteractiveModeContext {
 		// internal steers are dropped so nothing resumes the run being stopped.
 		this.#inputController.restoreQueuedMessagesToEditor({ forInterrupt: true });
 		try {
-			await this.session.abort({ reason: AGE_REFRESH_ABORT_REASON });
+			await this.session.abort({ reason: abortReason });
 		} catch (error) {
-			logger.warn("Age refresh: abort failed", { error: String(error) });
+			logger.warn("Checkpoint before relaunch: abort failed", { reason: abortReason, error: String(error) });
 		}
 		// No async result, queued drain or continuation may start a turn before teardown.
 		this.session.beginDispose();
@@ -7579,27 +7614,13 @@ export class InteractiveMode implements InteractiveModeContext {
 			version: 1,
 			id: crypto.randomUUID(),
 			at: Date.now(),
-			ageMs: info.ageMs,
-			hardMs: info.hardMs,
-			graceMs: info.graceMs,
+			...fields,
 			...(this.editor.hasDraftContent() ? { draft: this.editor.captureDraftSnapshot() } : {}),
 			asks,
 			stopped,
 		};
 		this.sessionManager.appendCustomEntry(AGE_REFRESH_CHECKPOINT_TYPE, checkpoint);
-		logger.info("Age refresh (hard) checkpointed", {
-			ageMs: info.ageMs,
-			hardMs: info.hardMs,
-			graceMs: info.graceMs,
-			interrupted,
-			stopped: stopped.length,
-			asks: asks.length,
-			draft: checkpoint.draft !== undefined,
-			...memory,
-		});
-		await this.#relaunchAsRefresh(invocation);
-		// Returned: teardown failed and the error is shown; typing must not be stranded.
-		this.editor.disableSubmit = false;
+		return { checkpoint, interrupted };
 	}
 
 	/**
@@ -7668,7 +7689,7 @@ export class InteractiveMode implements InteractiveModeContext {
 			warn: message => this.showWarning(message),
 			record: recordLastAgeRefresh,
 		});
-		logger.info("Age refresh (hard) restored", {
+		logger.info(checkpoint.trigger === "restart" ? "Restart restored" : "Age refresh (hard) restored", {
 			checkpointId: checkpoint.id,
 			stopped: checkpoint.stopped.length,
 			asks: checkpoint.asks.length,
@@ -7724,7 +7745,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		await this.session.sendCustomMessage(
 			{
 				customType: "age-refresh-answer",
-				content: `<system-notice>\nThe user answered the question from tool call ${ask.toolCallId}, which the automatic refresh interrupted:\n${answer}\n</system-notice>`,
+				content: `<system-notice>\nThe user answered the question from tool call ${ask.toolCallId}, which ${checkpoint.trigger === "restart" ? "/restart" : "the automatic refresh"} interrupted:\n${answer}\n</system-notice>`,
 				display: true,
 				details: { checkpointId: checkpoint.id, toolCallId: ask.toolCallId },
 			},
@@ -7790,6 +7811,11 @@ export class InteractiveMode implements InteractiveModeContext {
 	 * launch argv (session-source flags and positional prompts stripped, see
 	 * {@link restartArgv}), resuming this session when it exists on disk.
 	 *
+	 * A session on disk first gets the forced age refresh's checkpoint, with no
+	 * grace window: running work is stopped at once, and the next process puts the
+	 * draft back, reopens open questions unanswered and, if anything was stopped,
+	 * sends the same inventory prompt (headed `[Restart]`).
+	 *
 	 * On POSIX the relaunch is a true `execvp(3)` image replacement: same PID,
 	 * same terminal, no lingering parent. Postmortem cleanups and stdout are
 	 * flushed first because nothing in this process runs after a successful
@@ -7799,16 +7825,38 @@ export class InteractiveMode implements InteractiveModeContext {
 	async restart(): Promise<void> {
 		if (this.#isShuttingDown) return;
 		this.#isShuttingDown = true;
+		if (this.#resumableSessionId() !== undefined) {
+			this.#holdNewWork("This chat is restarting; start it afterwards.");
+			this.showStatus("Restarting — saving the draft and open questions, stopping running work…");
+			const memory = processMemory();
+			const ageMs = runtimeAgeMs();
+			const { checkpoint, interrupted } = await this.#stopAndCheckpoint(
+				{ trigger: "restart", ageMs, hardMs: 0, graceMs: 0 },
+				RESTART_ABORT_REASON,
+			);
+			logger.info("Restart checkpointed", {
+				ageMs,
+				interrupted,
+				stopped: checkpoint.stopped.length,
+				asks: checkpoint.asks.length,
+				draft: checkpoint.draft !== undefined,
+				...memory,
+			});
+		}
 		try {
 			await this.#teardown();
 		} catch (error) {
 			this.#handleTeardownError("restart", error);
+			// Typing must not be stranded.
+			this.editor.disableSubmit = false;
 			return;
 		}
 
 		const cmd = [...resolveCliEntryCmd(), ...restartArgv(process.argv.slice(2), this.#resumableSessionId())];
 		await postmortem.cleanup();
 		await postmortem.drainStdout();
+		// Buffered log records (the checkpoint line) would vanish with the replaced image.
+		logger.flush();
 		if (process.platform !== "win32") {
 			try {
 				execReplace(cmd); // never returns on success
