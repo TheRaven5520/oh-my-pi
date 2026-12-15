@@ -1,4 +1,4 @@
-import type { ToolDisplayState } from "@oh-my-pi/pi-tui/chrome/tool-activity";
+import { isShownToolCard, type ToolDisplayState } from "@oh-my-pi/pi-tui/chrome/tool-activity";
 import type { CentralCommandInfo } from "@oh-my-pi/pi-tui/apps/central/types";
 import { formatModelSelectorValue } from "@oh-my-pi/pi-tui/overlays/model-selector";
 import { showFullscreenOverlay } from "@oh-my-pi/pi-tui/overlays/fullscreen";
@@ -37,7 +37,7 @@ import {
 	restoreAgeRefreshCheckpoint,
 } from "./age-refresh-checkpoint";
 import type { CompactionOutcome } from "@oh-my-pi/pi-agent-core/compaction";
-import type { AssistantMessage, ImageContent, Model, Usage, UsageReport } from "@oh-my-pi/pi-ai";
+import type { AssistantMessage, ImageContent, Model, ToolCall, Usage, UsageReport } from "@oh-my-pi/pi-ai";
 import { modelsAreEqual } from "@oh-my-pi/pi-catalog/models";
 import { execReplace } from "@oh-my-pi/pi-natives";
 import type {
@@ -249,6 +249,7 @@ import {
 } from "../vibe/runtime";
 import { AssistantMessageComponent } from "@oh-my-pi/pi-tui/chat/assistant-message";
 import { WorkingPulseComponent } from "@oh-my-pi/pi-tui/chat/working-pulse";
+import { RunningToolLineComponent } from "@oh-my-pi/pi-tui/chat/running-tool-line";
 import { setTranscriptActionHandler } from "@oh-my-pi/pi-tui/chat/transcript-actions";
 import { StatusNotice } from "@oh-my-pi/pi-tui/chrome/status-notice";
 import { ToolExecutionComponent } from "@oh-my-pi/pi-tui/chat/tool-execution";
@@ -1672,6 +1673,10 @@ export class InteractiveMode implements InteractiveModeContext {
 	#workingMessage = DEFAULT_WORKING_MESSAGE;
 	/** Orange Working pulse under the transcript while hidden tool activity runs; see {@link syncWorkingPulse}. */
 	#workingPulse: WorkingPulseComponent | undefined;
+	/** When the run's first Working pulse appeared, so a pulse recreated after a tool line keeps its clock. */
+	#workingPulseStartedAt: number | undefined;
+	/** The running call's `claude` card in the Working pulse's place; see {@link syncWorkingPulse}. */
+	#runningToolLine: RunningToolLineComponent | undefined;
 	readonly #workingPulseContainer = new AnchoredLiveContainer();
 	/**
 	 * The native row's `elapsed` origin: the viewed session's run start, so a
@@ -8439,46 +8444,70 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.#pendingWorkingMessage = message;
 	}
 
-	/** Only executing calls count: streamed arguments and parked background tasks aren't active tools. */
-	#workingPulseLabel(): string {
+	/** The latest executing call: streamed arguments and parked background tasks aren't active tools. */
+	#runningToolCall(): ToolCall | undefined {
 		const session = this.viewSession;
 		const { pendingToolCalls, streamMessage } = session.agent.state;
-		if (!pendingToolCalls.size) return "Working";
+		if (!pendingToolCalls.size) return undefined;
 		const assistant =
 			streamMessage?.role === "assistant"
 				? streamMessage
 				: session.messages.findLast(message => message.role === "assistant");
-		for (const block of assistant?.content ?? []) {
-			if (block.type === "toolCall" && pendingToolCalls.has(block.id)) {
-				return session.getToolByName(block.name)?.label || block.name || "Working";
-			}
-		}
-		return "Working";
+		return assistant?.content.findLast(
+			(block): block is ToolCall => block.type === "toolCall" && pendingToolCalls.has(block.id),
+		);
 	}
 
 	/**
-	 * Show the orange Working pulse while a turn runs with tool activity hidden
-	 * and the model is not visibly producing thinking or reply text, so a hidden
-	 * turn always reads as Thinking or Working. Idempotent; called after agent
-	 * events and display-state changes.
+	 * While a turn runs with tool activity hidden and the model is not visibly
+	 * producing thinking or reply text, show the running call as its `claude`
+	 * card, else the orange Working pulse, so a hidden turn always reads as
+	 * Thinking, a tool, or Working. Idempotent; called after agent events and
+	 * display-state changes.
 	 */
 	syncWorkingPulse(): void {
 		const show =
 			this.toolDisplayState === "hidden" &&
 			this.viewSession.isStreaming &&
 			!this.streamingComponent?.isStreamingProse();
-		if (this.#workingPulse && show) {
-			this.#workingPulse.setLabel(this.#workingPulseLabel());
+		const call = show ? this.#runningToolCall() : undefined;
+		const pending = call ? this.pendingTools.get(call.id) : undefined;
+		// A card the transcript already shows (an answered `ask`) keeps the pulse.
+		const card = isShownToolCard(pending) && !pending.isToolActivityShown() ? pending : undefined;
+		if (card) {
+			this.#workingPulse?.dispose();
+			this.#workingPulse = undefined;
+			this.#workingPulseStartedAt ??= Date.now();
+			if (this.#runningToolLine) {
+				this.#runningToolLine.setCard(card);
+			} else {
+				this.#runningToolLine = new RunningToolLineComponent(this.ui, card);
+				this.#workingPulseContainer.clear();
+				this.#workingPulseContainer.addChild(this.#runningToolLine);
+			}
+			// Its output and status change with the agent events that call this.
+			this.ui.requestRender();
 			return;
 		}
-		if (!this.#workingPulse && !show) return;
+		this.#runningToolLine?.dispose();
+		const hadToolLine = this.#runningToolLine !== undefined;
+		this.#runningToolLine = undefined;
+		const label = call ? this.viewSession.getToolByName(call.name)?.label || call.name || "Working" : "Working";
+		if (this.#workingPulse && show) {
+			this.#workingPulse.setLabel(label);
+			return;
+		}
+		if (!this.#workingPulse && !show && !hadToolLine) return;
+		this.#workingPulseContainer.clear();
 		if (show) {
-			this.#workingPulse = new WorkingPulseComponent(this.ui, this.#workingPulseLabel());
+			// The clock keeps counting from the run's first pulse across tool lines.
+			this.#workingPulseStartedAt ??= Date.now();
+			this.#workingPulse = new WorkingPulseComponent(this.ui, label, this.#workingPulseStartedAt);
 			this.#workingPulseContainer.addChild(this.#workingPulse);
 		} else {
 			this.#workingPulse?.dispose();
 			this.#workingPulse = undefined;
-			this.#workingPulseContainer.clear();
+			this.#workingPulseStartedAt = undefined;
 		}
 		this.ui.requestRender();
 	}

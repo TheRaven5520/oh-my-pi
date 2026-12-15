@@ -549,6 +549,8 @@ export class ToolExecutionComponent extends Container {
 	#executionEndedAtNow: number | undefined;
 	readonly #toolCallId: string | undefined;
 	readonly #native = new Memo();
+	// The card as `claude` shows it, for the hidden state's running-tool line.
+	readonly #nativeShown = new Memo();
 	// LSP diagnostics that arrived after the result (native only), shown in the frame.
 	#lateDiagnostics: readonly FileDiagnosticsResult[] | undefined;
 	readonly #nativeImages = new NativeImageCache();
@@ -1109,7 +1111,27 @@ export class ToolExecutionComponent extends Container {
 	override describe(cx?: DescribeContext): NativeNode {
 		if (this.#toolName === "wait" && this.#isBenignSkip()) return EMPTY_NODE;
 		const dataFirst = cx?.supports("tool") === true;
-		const key = [
+		return this.#native.get([...this.#nativeKey(dataFirst), this.#toolActivityVisible], () =>
+			withHidden(dataFirst ? this.#describeTool() : this.#describeCard(), !this.#toolActivityVisible),
+		);
+	}
+
+	isToolActivityShown(): boolean {
+		return this.#toolActivityVisible;
+	}
+
+	/** The card's native node as the `claude` state shows it, whether or not the transcript hides it. */
+	describeShown(cx?: DescribeContext): NativeNode {
+		if (this.#toolName === "wait" && this.#isBenignSkip()) return EMPTY_NODE;
+		const dataFirst = cx?.supports("tool") === true;
+		return this.#nativeShown.get(this.#nativeKey(dataFirst), () =>
+			dataFirst ? this.#describeTool() : this.#describeCard(),
+		);
+	}
+
+	/** Every input the native card reads, visibility aside. */
+	#nativeKey(dataFirst: boolean): unknown[] {
+		return [
 			dataFirst,
 			this.#resultVersion,
 			this.#expanded,
@@ -1120,12 +1142,8 @@ export class ToolExecutionComponent extends Container {
 			this.#parkedBackground,
 			this.#showImages,
 			this.#displayInputVersion,
-			this.#toolActivityVisible,
 			getThemeEpoch(),
 		];
-		return this.#native.get(key, () =>
-			withHidden(dataFirst ? this.#describeTool() : this.#describeCard(), !this.#toolActivityVisible),
-		);
 	}
 
 	/** Milliseconds since execution started (running) or its total (settled); undefined before it starts. */
@@ -1466,6 +1484,20 @@ export class ToolExecutionComponent extends Container {
 		}
 		this.#firstResultViewportRepaintShapePainted = this.#needsFirstResultViewportRepaintAtRender();
 		this.#partialResultShapePainted = this.#result !== undefined && this.#isPartial;
+		return this.#renderRows(width, this.#allocation, this.#presentationFrame.now);
+	}
+
+	/**
+	 * The card's rows as the `claude` state shows it, whether or not the
+	 * transcript hides it: the `hidden` state draws its running call with these.
+	 * Outside the transcript nothing squeezes it, and its clock is the wall clock.
+	 */
+	renderShown(width: number): readonly string[] {
+		if (this.#toolName === "wait" && this.#isBenignSkip()) return [];
+		return this.#renderRows(width, Number.POSITIVE_INFINITY, performance.now());
+	}
+
+	#renderRows(width: number, allocation: number, now: number): readonly string[] {
 		// An active wait is transient progress, not a completed output to fold.
 		// Invocation completion wins even when its final snapshot has running jobs.
 		const waiting = this.#toolName === "wait" && this.#isRunning();
@@ -1474,19 +1506,19 @@ export class ToolExecutionComponent extends Container {
 		// row; the full child tree is rendered only to discover hidden content.
 		if (collapsed && (this.#hadExpandableContent || this.#isExpandableState())) {
 			this.#hadExpandableContent = true;
-			return this.#renderCompact(width);
+			return this.#renderCompact(width, allocation, now);
 		}
 		let lines = super.render(width);
 		const trimmed = trimBlankEdges(lines);
 		if (this.#isExpandableState() || trimmed.length > 2) this.#hadExpandableContent = true;
-		if (collapsed && this.#hadExpandableContent) return this.#renderCompact(width);
-		if (!waiting && this.#allocation < 3) {
+		if (collapsed && this.#hadExpandableContent) return this.#renderCompact(width, allocation, now);
+		if (!waiting && allocation < 3) {
 			// A squeezed allocation degrades only blocks that genuinely overflow it.
 			// The allocator measures blocks by trimmed height and never squeezes one
 			// below that, so inline tools whose real content is 1-2 rows (wait
 			// results, one-line receipts) keep that content instead of an equally
 			// tall but contentless frame.
-			if (trimmed.length > this.#allocation) return this.#renderCompact(width);
+			if (trimmed.length > allocation) return this.#renderCompact(width, allocation, now);
 			lines = trimmed;
 		}
 		if (this.#individuallyExpanded) {
@@ -1496,7 +1528,7 @@ export class ToolExecutionComponent extends Container {
 	}
 
 	/** Head (wrapping long commands) plus a short output preview, memoized until an input it reads changes. */
-	#renderCompact(width: number): readonly string[] {
+	#renderCompact(width: number, allocation: number, now: number): readonly string[] {
 		// Elapsed ticks only while the call is genuinely running; a settled card
 		// must not read as live ("Bash · running 0s"). With `/time` on, the
 		// block's right-aligned stamp already ticks the same duration.
@@ -1504,12 +1536,12 @@ export class ToolExecutionComponent extends Container {
 			this.#isRunning() &&
 			this.#executionStartedAtNow !== undefined &&
 			!chatTranscriptDisplayPreferences.showTimestamps
-				? Math.max(0, Math.floor((this.#presentationFrame.now - this.#executionStartedAtNow) / 1000))
+				? Math.max(0, Math.floor((now - this.#executionStartedAtNow) / 1000))
 				: undefined;
 		// The display key covers args, result, expansion and partial state (the
 		// summary's render context is rebuilt with the display); spinner ticks,
 		// elapsed seconds and sealing change the card without a display rebuild.
-		const rowBudget = Math.min(this.#allocation, COMPACT_HEAD_ROWS + COMPACT_PREVIEW_ROWS);
+		const rowBudget = Math.min(allocation, COMPACT_HEAD_ROWS + COMPACT_PREVIEW_ROWS);
 		const stamped = chatTranscriptDisplayPreferences.showTimestamps;
 		const key = `${width}|${rowBudget}|${stamped ? 1 : 0}|${this.#lastDisplayKey}|${this.#sealed ? 1 : 0}|${this.#spinnerFrame ?? "-"}|${elapsed ?? "-"}|${getThemeEpoch()}|${TERMINAL.imageProtocol ?? "-"}`;
 		if (key === this.#compactKey) return this.#compactRows;

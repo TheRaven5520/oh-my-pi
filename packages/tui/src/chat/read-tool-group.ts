@@ -377,6 +377,8 @@ export class ReadToolGroupComponent extends Container implements ToolExecutionHa
 	#blockVersion = 0;
 	#displayVersion = 0;
 	readonly #native = new Memo();
+	// The group as `claude` shows it, for the hidden state's running-tool line.
+	readonly #nativeShown = new Memo();
 	/** Content previews toggled in the terminal, by tool call id. */
 	#previewCollapsed = new Map<string, boolean>();
 
@@ -390,6 +392,15 @@ export class ReadToolGroupComponent extends Container implements ToolExecutionHa
 
 	override render(width: number): readonly string[] {
 		if (!this.#toolActivityVisible) return [];
+		return this.renderShown(width);
+	}
+
+	isToolActivityShown(): boolean {
+		return this.#toolActivityVisible;
+	}
+
+	/** The group's rows as the `claude` state shows it, whether or not the transcript hides it. */
+	renderShown(width: number): readonly string[] {
 		if (this.#expanded) {
 			const lines = super.render(width);
 			return this.#individuallyExpanded ? expandedToolRows(theme, lines, width) : lines;
@@ -645,6 +656,14 @@ export class ReadToolGroupComponent extends Container implements ToolExecutionHa
 		const key = [dataFirst, this.#displayVersion, this.#toolActivityVisible, this.#sealed];
 		return this.#native.get(key, () =>
 			withHidden(dataFirst ? this.#describeTool() : this.#describeGroup(), !this.#toolActivityVisible),
+		);
+	}
+
+	/** The group's native node as the `claude` state shows it, whether or not the transcript hides it. */
+	describeShown(cx?: DescribeContext): NativeNode {
+		const dataFirst = cx?.supports("tool") === true;
+		return this.#nativeShown.get([dataFirst, this.#displayVersion, this.#sealed], () =>
+			dataFirst ? this.#describeTool() : this.#describeGroup(),
 		);
 	}
 

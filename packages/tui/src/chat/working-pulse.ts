@@ -9,10 +9,11 @@ import { pulseFrameDelay, THINKING_DOTS_FRAMES } from "./assistant-message";
 
 /**
  * The orange counterpart of the hidden-thinking "Thinking" pulse: shown in the
- * same place while tools run with tool activity hidden (Ctrl+O `hidden`), so a
- * hidden turn always reads as either thinking or working. Same starburst and
- * cadence; the label is the active tool's name or "Working" between calls.
- * The dim clock keeps running across label changes. The owner disposes
+ * same place during a turn with tool activity hidden (Ctrl+O `hidden`) while
+ * no running tool card takes its place (see `RunningToolLineComponent`), so a
+ * hidden turn always reads as thinking, a tool, or working. Same starburst and
+ * cadence; the label is "Working", or the tool's name when its card can't be
+ * shown. The dim clock keeps running across label changes. The owner disposes
  * it when the work ends, so nothing is left in the transcript.
  */
 export class WorkingPulseComponent extends Text {

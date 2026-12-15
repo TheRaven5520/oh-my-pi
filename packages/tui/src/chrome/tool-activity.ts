@@ -1,6 +1,6 @@
 import { type Component, Container } from "../tui";
 import { col } from "../native/describe";
-import type { NativeNode } from "../native/node";
+import type { DescribeContext, NativeNode } from "../native/node";
 export type ToolDisplayState = "hidden" | "claude" | "verbose";
 
 export interface ToolActivityComponent {
@@ -14,6 +14,23 @@ export interface ToolDisplayStateComponent {
 
 export function isToolActivityComponent(component: Component): component is Component & ToolActivityComponent {
 	return typeof (component as Partial<ToolActivityComponent>).setToolActivityVisible === "function";
+}
+
+/**
+ * A tool card that can draw itself as the `claude` state shows it even while
+ * its transcript block is hidden: the `hidden` state's running-tool line.
+ */
+export interface ShownToolCard {
+	/** Whether the transcript shows the card right now (an answered `ask` shows in every state). */
+	isToolActivityShown(): boolean;
+	/** The card's rows with tool activity shown. */
+	renderShown(width: number): readonly string[];
+	/** The card's native node with tool activity shown. */
+	describeShown(cx?: DescribeContext): NativeNode;
+}
+
+export function isShownToolCard(component: unknown): component is ShownToolCard {
+	return typeof (component as Partial<ShownToolCard> | undefined)?.renderShown === "function";
 }
 
 /**
