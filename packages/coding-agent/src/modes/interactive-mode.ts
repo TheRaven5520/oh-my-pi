@@ -135,7 +135,7 @@ import { DownloadActivityHud, JudgmentBatchProgressHud } from "./progress-hud";
 import { autosaveApprovedPlan, planSaveFileName } from "../plan-mode/plan-autosave";
 import { resolvePlanModelTransition } from "../plan-mode/model-transition";
 import { buildRefreshInvocation, type RefreshInvocation } from "../process-refresh";
-import { requestSupervisedRefresh, SUPERVISED_REFRESH_EXIT_CODE } from "../process-supervisor";
+import { RELOAD_SEND_ENV, requestSupervisedRefresh, SUPERVISED_REFRESH_EXIT_CODE } from "../process-supervisor";
 import guidedGoalInterviewPrompt from "../prompts/goals/guided-goal-interview.md" with { type: "text" };
 import planFilenamePrompt from "../prompts/system/plan-filename.md" with { type: "text" };
 import planModeApprovedPrompt from "../prompts/system/plan-mode-approved.md" with { type: "text" };
@@ -1786,6 +1786,8 @@ export class InteractiveMode implements InteractiveModeContext {
 	lastLeftTapTime = 0;
 	shutdownRequested = false;
 	#isShuttingDown = false;
+	/** Set by a reload-before-send so this refresh hands its message to the next process only. */
+	#reloadSendId: string | undefined;
 	/** A forced age refresh's grace window is open: nothing new may start. */
 	#ageDraining = false;
 	/**
@@ -7388,7 +7390,8 @@ export class InteractiveMode implements InteractiveModeContext {
 		}
 
 		const cwd = this.sessionManager.getCwd();
-		if (await requestSupervisedRefresh(invocation.sessionFile, cwd)) {
+		const sendId = this.#reloadSendId;
+		if (await requestSupervisedRefresh(invocation.sessionFile, cwd, sendId)) {
 			await postmortem.quit(SUPERVISED_REFRESH_EXIT_CODE);
 			return;
 		}
@@ -7397,7 +7400,7 @@ export class InteractiveMode implements InteractiveModeContext {
 			// their legacy child-wait handoff rather than racing the shell.
 			const child = Bun.spawn([invocation.command, ...invocation.args], {
 				cwd,
-				env: invocation.env,
+				env: sendId ? { ...invocation.env, [RELOAD_SEND_ENV]: sendId } : invocation.env,
 				stdin: "inherit",
 				stdout: "inherit",
 				stderr: "inherit",
@@ -7942,19 +7945,27 @@ export class InteractiveMode implements InteractiveModeContext {
 			const id = crypto.randomUUID();
 			this.sessionManager.appendCustomEntry(RELOAD_SEND_TYPE, { id, text });
 			this.showStatus("New OMP build installed — reloading, then sending your message…");
+			this.#reloadSendId = id;
 			await this.#updateRefreshController.reloadNow();
 			// Still here: the refresh refused, so send in this process instead.
+			this.#reloadSendId = undefined;
 			this.sessionManager.appendCustomEntry(RELOAD_SENT_TYPE, { id });
 			return send(text);
 		};
 	}
 
-	/** Send the message a reload-before-send handed to this process, once. */
+	/**
+	 * Send the message the refresh that started this process handed over. Only
+	 * that refresh sets the id, so a plain `--resume` of any transcript never sends.
+	 */
 	async #sendReloadedMessage(): Promise<void> {
-		const pending = findPendingReloadSend(this.sessionManager.getEntries());
+		const id = process.env[RELOAD_SEND_ENV];
+		delete process.env[RELOAD_SEND_ENV];
+		if (!id) return;
+		const pending = findPendingReloadSend(this.sessionManager.getEntries(), id);
 		if (!pending) return;
-		this.sessionManager.appendCustomEntry(RELOAD_SENT_TYPE, { id: pending.id });
-		await this.editor.onSubmit?.(pending.text);
+		this.sessionManager.appendCustomEntry(RELOAD_SENT_TYPE, { id });
+		await this.editor.onSubmit?.(pending);
 	}
 
 	async checkShutdownRequested(): Promise<void> {

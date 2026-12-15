@@ -187,15 +187,18 @@ describe("UpdateRefreshController", () => {
 		expect(controller.shouldReloadBeforeSend(now + 1_000)).toBe(false);
 	});
 
-	it("hands the held message to the reloaded process exactly once", () => {
+	it("hands over only the message named by the refresh, and only once", () => {
 		const entries = [
 			{ type: "custom", customType: RELOAD_SEND_TYPE, data: { id: "a", text: "first" } },
 			{ type: "custom", customType: RELOAD_SENT_TYPE, data: { id: "a" } },
 			{ type: "custom", customType: RELOAD_SEND_TYPE, data: { id: "b", text: "second" } },
 		];
-		expect(findPendingReloadSend(entries)).toEqual({ id: "b", text: "second" });
+		// An unmatched entry in history is never picked up without its id.
+		expect(findPendingReloadSend(entries, "c")).toBeUndefined();
+		expect(findPendingReloadSend(entries, "a")).toBeUndefined();
+		expect(findPendingReloadSend(entries, "b")).toBe("second");
 		entries.push({ type: "custom", customType: RELOAD_SENT_TYPE, data: { id: "b" } });
-		expect(findPendingReloadSend(entries)).toBeUndefined();
+		expect(findPendingReloadSend(entries, "b")).toBeUndefined();
 	});
 
 	describe("age refresh", () => {

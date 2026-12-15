@@ -23,21 +23,23 @@ export const RELOAD_SEND_TYPE = "reload-before-send";
 /** Written once that message has been handed back to the composer, so it is sent once. */
 export const RELOAD_SENT_TYPE = "reload-before-send-done";
 
-/** The newest message a reload-before-send left for this process, unless already sent. */
+/**
+ * Text of the message recorded under `id`, unless it was already sent. The id
+ * comes only from the refresh that started this process, never from history.
+ */
 export function findPendingReloadSend(
 	entries: readonly { type: string; customType?: string; data?: unknown }[],
-): { id: string; text: string } | undefined {
-	let pending: { id: string; text: string } | undefined;
-	const done = new Set<string>();
+	id: string,
+): string | undefined {
+	let text: string | undefined;
 	for (const entry of entries) {
 		if (entry.type !== "custom") continue;
 		const data = entry.data as { id?: unknown; text?: unknown } | undefined;
-		if (typeof data?.id !== "string") continue;
-		if (entry.customType === RELOAD_SENT_TYPE) done.add(data.id);
-		else if (entry.customType === RELOAD_SEND_TYPE && typeof data.text === "string")
-			pending = { id: data.id, text: data.text };
+		if (data?.id !== id) continue;
+		if (entry.customType === RELOAD_SENT_TYPE) return undefined;
+		if (entry.customType === RELOAD_SEND_TYPE && typeof data.text === "string") text = data.text;
 	}
-	return pending && !done.has(pending.id) ? pending : undefined;
+	return text;
 }
 
 /** An `ageRefresh` decision; `start` runs once the reply has been sent. */

@@ -6,6 +6,8 @@ export const SUPERVISOR_SPAWN_CWD_ENV = "OMP_SUPERVISOR_SPAWN_CWD";
 export const SUPERVISED_REFRESH_EXIT_CODE = 75;
 export const WRAPPER_ALLOW_HOME_ARG = "__omp_wrapper_allow_home";
 export const WRAPPER_ALLOW_HOME_KEY = Symbol.for("omp.wrapperAllowsHome");
+/** One-use id of a message a reload-before-send hands to the next process; set only by the refresh itself. */
+export const RELOAD_SEND_ENV = "OMP_RELOAD_SEND_ID";
 
 const REFRESH_MESSAGE_TYPE = "omp-refresh";
 const FORWARDED_SIGNALS: readonly NodeJS.Signals[] =
@@ -18,6 +20,8 @@ export interface SupervisedRefreshRequest {
 	type: typeof REFRESH_MESSAGE_TYPE;
 	sessionFile: string;
 	cwd: string;
+	/** Present only when this refresh carries a message to send; see {@link RELOAD_SEND_ENV}. */
+	sendId?: string;
 }
 
 export interface SupervisorInvocationSource {
@@ -53,12 +57,13 @@ export function isSupervisedRefreshRequest(value: unknown): value is SupervisedR
 		typeof request.sessionFile === "string" &&
 		path.isAbsolute(request.sessionFile) &&
 		typeof request.cwd === "string" &&
-		path.isAbsolute(request.cwd)
+		path.isAbsolute(request.cwd) &&
+		(request.sendId === undefined || typeof request.sendId === "string")
 	);
 }
 
 /** Ask the stable launcher parent to replace this child after shutdown. */
-export async function requestSupervisedRefresh(sessionFile: string, cwd: string): Promise<boolean> {
+export async function requestSupervisedRefresh(sessionFile: string, cwd: string, sendId?: string): Promise<boolean> {
 	const sender = PROCESS_IPC_SEND;
 	if (!sender || !isSupervisedChildProcess(process.env, sender)) return false;
 	if (!path.isAbsolute(sessionFile) || !path.isAbsolute(cwd)) return false;
@@ -67,7 +72,12 @@ export async function requestSupervisedRefresh(sessionFile: string, cwd: string)
 	try {
 		sender.call(
 			process,
-			{ type: REFRESH_MESSAGE_TYPE, sessionFile, cwd } satisfies SupervisedRefreshRequest,
+			{
+				type: REFRESH_MESSAGE_TYPE,
+				sessionFile,
+				cwd,
+				...(sendId ? { sendId } : {}),
+			} satisfies SupervisedRefreshRequest,
 			error => {
 				resolve(error == null);
 			},
@@ -100,6 +110,8 @@ export async function runProcessSupervisor(source: SupervisorInvocationSource = 
 	const commandPrefix = command.slice(0, command.length - argv.length);
 	let childCwd = process.cwd();
 	let refreshed = source.env.OMP_INTERNAL_REFRESH === "true";
+	// A direct relaunch may have started this supervisor; its first child gets that id once.
+	let sendId = source.env[RELOAD_SEND_ENV];
 	let child: Bun.Subprocess | undefined;
 
 	const signalHandlers: Array<[NodeJS.Signals, () => void]> = [];
@@ -124,6 +136,9 @@ export async function runProcessSupervisor(source: SupervisorInvocationSource = 
 			};
 			if (refreshed) env.OMP_INTERNAL_REFRESH = "true";
 			else delete env.OMP_INTERNAL_REFRESH;
+			// Only the child started by this exact refresh may send the held message.
+			if (sendId) env[RELOAD_SEND_ENV] = sendId;
+			else delete env[RELOAD_SEND_ENV];
 
 			const spawnCwd = isCompiledSource(source) ? childCwd : source.env[SUPERVISOR_SPAWN_CWD_ENV] || childCwd;
 			child = Bun.spawn({
@@ -146,6 +161,7 @@ export async function runProcessSupervisor(source: SupervisorInvocationSource = 
 			argv = [...(wrapperAllowsHome ? [WRAPPER_ALLOW_HOME_ARG] : []), "--resume", refreshRequest.sessionFile];
 			childCwd = refreshRequest.cwd;
 			refreshed = true;
+			sendId = refreshRequest.sendId;
 		}
 	} finally {
 		for (const [signal, handler] of signalHandlers) process.off(signal, handler);
