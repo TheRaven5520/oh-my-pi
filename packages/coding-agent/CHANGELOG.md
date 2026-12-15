@@ -1,6 +1,8 @@
 # Changelog
 
 ## [Unreleased]
+- Under tmux the caret no longer blinks off and on several times while Ctrl+O rewrites scrollback in the background; it stays where it is.
+- A message left by an interrupted reload is saved to the draft backlog (`Ctrl+N`) unsent instead of being dropped when the composer already holds a restored draft; if the save fails it is kept for the next start.
 - Ctrl+O (tool display) and the thinking toggle no longer freeze a long chat while every block is re-rendered and rewritten. The screen shows the new state within about 50–70 ms; the rest of scrollback is rewritten in the background while typing, wheel scrolling (which renders blocks in the new state as they come into view) and another Ctrl+O keep working, and another Ctrl+O cancels the rewrite in progress. On a 150-turn synthetic session (43k verbose rows, tmux 3.8a) the switch to verbose went from 2.9 s with no visible change and no input to 68 ms for the final screen, with scrollback complete after about 1.8 s. Terminals without synchronized output keep the old single rewrite.
 - Sending a message after a new OMP build is installed now reloads the chat first and sends the message from the new build, instead of answering on the old build and reloading only after the reply. Slash commands and focused subagent views are unaffected.
 - Title and auto-thinking input preprocessing and annotate preview labels now strip every terminal escape sequence (cursor moves, OSC links), not only colors.

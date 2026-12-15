@@ -419,6 +419,31 @@ export class InputController {
 		}
 	}
 
+	/** Append `text` to the draft backlog as a plain draft, leaving the composer untouched; throws when not saved. */
+	async saveTextToDraftBacklog(text: string): Promise<void> {
+		const manager = this.ctx.sessionManager;
+		const sessionId = manager.getSessionId();
+		await manager.appendEntriesAtomically(() => {
+			const drafts = this.#readDraftBacklog();
+			const draft: ComposerDraftSnapshot = {
+				version: 1,
+				text,
+				cursor: { line: 0, col: 0 },
+				pastes: [],
+				atoms: [],
+				pasteCounter: 0,
+				pendingImages: [],
+				pendingImageLinks: [],
+				imageLinks: null,
+				pendingTexts: [],
+				textAttachmentCounter: 0,
+			};
+			manager.appendCustomEntry("composer-draft-backlog", { version: 1, sessionId, drafts: [...drafts, draft] });
+		});
+		this.syncDraftBacklogIndicator();
+		this.ctx.ui.requestRender();
+	}
+
 	/** Resolve the current tiny role at use time so project/session reloads cannot leave a stale model. */
 	#resolveTinyTitleLocalModelKey(): string | undefined {
 		const model = resolveModelRoleValue(

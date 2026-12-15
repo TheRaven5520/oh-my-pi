@@ -721,6 +721,8 @@ interface HistoryBackfill {
 	ready: BackfillPiece | undefined;
 	/** Whether native scrollback was cleared for the first piece. */
 	started: boolean;
+	/** Under tmux: the output queue was seen empty on the previous step. */
+	drained: boolean;
 	timer: RenderTimer | undefined;
 }
 
@@ -4130,6 +4132,7 @@ export class TUI extends Container {
 			painted: this.#paintListeners.size > 0 ? [] : undefined,
 			ready: undefined,
 			started: false,
+			drained: false,
 			timer: undefined,
 		};
 		this.#backfill = backfill;
@@ -4157,6 +4160,17 @@ export class TUI extends Container {
 		}
 		backfill.ready ??= this.#renderBackfillPiece(backfill, BACKFILL_BUDGET_MS);
 		if (this.#backfill !== backfill) return;
+		const backlog = this.terminal.measureOutputBacklog?.() ?? this.terminal.pendingOutputBytes ?? 0;
+		// tmux shows the caret only when a pane is outside a synchronized update
+		// at its redraw. A piece written while tmux has not yet read the previous
+		// one lands in the same read, so that redraw ends inside the next update
+		// and the caret blinks off. Under tmux, write only after the queue has
+		// stayed empty for a step, which leaves tmux time to read and redraw.
+		let paced = backlog > BACKFILL_LOW_WATER_BYTES;
+		if (!paced && classifyTerminalMultiplexer() === "tmux") {
+			paced = backlog > 0 || !backfill.drained;
+			backfill.drained = backlog === 0;
+		}
 		const busy =
 			this.#historyPaused ||
 			this.#altActive ||
@@ -4164,8 +4178,11 @@ export class TUI extends Container {
 			this.#resizeInPlaceActive ||
 			this.#resizeProbe !== undefined ||
 			this.#pendingAltExit !== "" ||
-			(this.terminal.measureOutputBacklog?.() ?? this.terminal.pendingOutputBytes ?? 0) > BACKFILL_LOW_WATER_BYTES;
-		if (!busy) this.#writeBackfillPiece(backfill);
+			paced;
+		if (!busy) {
+			backfill.drained = false;
+			this.#writeBackfillPiece(backfill);
+		}
 		if (this.#backfill === backfill) {
 			backfill.timer = this.#renderScheduler.scheduleRender(this.#backfillStep, busy ? BACKFILL_RETRY_MS : 0);
 		}

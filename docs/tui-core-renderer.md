@@ -155,12 +155,16 @@ the screen, without touching scrollback; rows the change retires from the live
 region (an expanding card) land one frame earlier. The rest of the ledger is
 then rendered top-down in budgeted steps (about 8 ms, one block at a time, up
 to about 96 KiB). Each step renders the next piece while the terminal drains
-the previous one, and writes it once fewer than 32 KiB are queued: the first
-piece erases the old scrollback (ED3 only), and every piece scrolls its rows
-through the full screen into scrollback, then rewrites the screen as the last
-frame left it, inside one synchronized frame. Keys, wheel browsing and other
-frames run between steps. The tail rows the screen does not show follow the
-last piece; the ledger is aligned again once all are written.
+the previous one, and writes it once fewer than 32 KiB are queued. Under tmux a
+piece waits until the queue has also stayed empty for one whole step: tmux
+shows the caret only when its redraw finds the pane outside a synchronized
+update, and a piece that reaches tmux in the same read as the previous one
+leaves every redraw inside an update, so the caret blinks off for a frame per
+piece. The first piece erases the old scrollback (ED3 only), and every piece
+scrolls its rows through the full screen into scrollback, then rewrites the
+screen as the last frame left it, inside one synchronized frame. Keys, wheel
+browsing and other frames run between steps. The tail rows the screen does not
+show follow the last piece; the ledger is aligned again once all are written.
 
 A second call cancels the owed steps and starts over in the newest
 presentation. While browsing, the browse window already renders the current

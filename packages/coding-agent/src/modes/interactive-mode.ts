@@ -7951,32 +7951,33 @@ export class InteractiveMode implements InteractiveModeContext {
 
 	/**
 	 * Send the message a reload-before-send left for this process, once. Only a
-	 * process started by the refresh that held it sends it; a leftover from a
-	 * crashed refresh is put back in the composer unsent. History is never replayed.
+	 * process started by the refresh that held it sends it. A leftover from an
+	 * interrupted refresh, or one an earlier build held in session history, is
+	 * saved to the draft backlog unsent (never over the composer, which may hold
+	 * a restored draft) and consumed only once that save is durable.
 	 */
 	async #sendReloadedMessage(): Promise<void> {
-		const held = claimReloadSend(this.sessionManager.getArtifactsDir()) ?? this.#claimHistoryReloadSend();
-		if (!held) return;
-		if (!held.stale) {
+		const dir = this.sessionManager.getArtifactsDir();
+		const held = claimReloadSend(dir);
+		if (held && !held.stale) {
 			await this.editor.onSubmit?.(held.text);
 			return;
 		}
-		if (this.editor.hasDraftContent()) return;
-		this.editor.setText(held.text);
-		this.updateEditorBorderColor();
-		this.showStatus("Restored an unsent message from an interrupted reload; press Enter to send it.");
-	}
-
-	/**
-	 * Builds 8c2c27fe56 and 08225d284e held the message in session history, where
-	 * an older supervisor could strand it. Offer an unanswered one back as a draft,
-	 * once; it is never sent from history.
-	 */
-	#claimHistoryReloadSend(): { text: string; stale: true } | undefined {
-		const pending = findUnsentHistoryReloadSend(this.sessionManager.getEntries());
-		if (!pending) return undefined;
-		this.sessionManager.appendCustomEntry(LEGACY_RELOAD_SENT_TYPE, { id: pending.id });
-		return { text: pending.text, stale: true };
+		const legacy = held ? undefined : findUnsentHistoryReloadSend(this.sessionManager.getEntries());
+		const text = held?.text ?? legacy?.text;
+		if (text === undefined) return;
+		try {
+			await this.#inputController.saveTextToDraftBacklog(text);
+		} catch (error) {
+			// Put it back, still marked stale, so a later start can retry.
+			if (held) holdReloadSend(dir, text, 0);
+			this.showError(
+				`A message from an interrupted reload could not be saved as a draft; it is kept for next start. ${String(error)}`,
+			);
+			return;
+		}
+		if (legacy) this.sessionManager.appendCustomEntry(LEGACY_RELOAD_SENT_TYPE, { id: legacy.id });
+		this.showStatus("A message from an interrupted reload was not sent; it is saved in your draft backlog.");
 	}
 
 	async checkShutdownRequested(): Promise<void> {

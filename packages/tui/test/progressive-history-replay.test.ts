@@ -226,4 +226,34 @@ describe("TUI.refreshHistoryProgressive", () => {
 		expect(plain(terminal).slice(0, 3)).toEqual(rows(3));
 		tui.stop();
 	});
+
+	it("under tmux, writes a piece only after the output queue stayed empty for a step", async () => {
+		const { terminal, provider, tui, scheduler } = await setup(rows(40));
+		Bun.env.TMUX = "/tmp/tmux-test/default,1,0";
+		try {
+			const backlog: number[] = [];
+			terminal.measureOutputBacklog = () => {
+				backlog.push(terminal.writes.length);
+				return terminal.backlog;
+			};
+			provider.present(rows(60, "expanded"));
+			tui.refreshHistoryProgressive();
+			const screenWrites = terminal.writes.length;
+			await scheduler.settle(terminal, 1000);
+			// The first step only sees an empty queue; tmux must read and redraw before
+			// the next piece, so nothing is written until the following empty step.
+			expect(backlog[0]).toBe(screenWrites);
+			expect(backlog[1]).toBe(screenWrites);
+			expect(terminal.writes.length).toBeGreaterThan(screenWrites);
+			// A reading after a write is never itself followed by a write.
+			for (let index = 1; index + 1 < backlog.length; index++) {
+				if (backlog[index]! > backlog[index - 1]!) expect(backlog[index + 1]).toBe(backlog[index]);
+			}
+			expect(plain(terminal)).toEqual([...provider.ledger, "live", "editor"]);
+			expect(provider.completed).toBe(1);
+		} finally {
+			delete Bun.env.TMUX;
+			tui.stop();
+		}
+	});
 });
