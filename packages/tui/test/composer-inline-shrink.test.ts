@@ -69,6 +69,28 @@ async function cycleWidget(h: Harness): Promise<void> {
 	await h.scheduler.settle(h.terminal);
 }
 
+const transcriptIndices = (rows: readonly string[]): number[] =>
+	rows.filter(row => row.startsWith(TRANSCRIPT_PREFIX)).map(row => Number(row.slice(TRANSCRIPT_PREFIX.length)));
+
+/** Plain screen rows. */
+const screenRows = (h: Harness): string[] => h.terminal.getViewport().map(row => Bun.stripANSI(row).trimEnd());
+
+/** Transcript rows native scrollback holds, excluding the screen. */
+function storedRows(h: Harness): number[] {
+	const all = h.terminal.getScrollBuffer().map(row => Bun.stripANSI(row).trimEnd());
+	return transcriptIndices(all.slice(0, all.length - h.terminal.rows));
+}
+
+/** The pinned editor sits on the bottom row with the end of history straight above it, no blank band. */
+function expectHistoryAbovePinnedEditor(h: Harness): void {
+	const screen = screenRows(h);
+	expect(screen.findIndex(row => row.includes("EDITOR"))).toBe(screen.length - 1);
+	expect(screen[0]!.startsWith(TRANSCRIPT_PREFIX)).toBe(true);
+	for (let row = 1; row < screen.length - 1; row++) expect(screen[row - 1] === "" && screen[row] === "").toBe(false);
+	const shown = transcriptIndices(screen);
+	expect(shown).toEqual(Array.from({ length: shown.length }, (_, i) => TRANSCRIPT_ROWS - shown.length + i));
+}
+
 beforeAll(async () => {
 	await initTheme();
 });
@@ -111,8 +133,12 @@ describe("composer inline shrink (#11007)", () => {
 		dialog.handleInput("\r");
 		await h.scheduler.settle(h.terminal);
 		expect(submitted).toBe(true);
-		expect(visibleRows()).toEqual(Array.from({ length: TRANSCRIPT_ROWS }, (_, i) => i));
-		expect(h.terminal.getViewport().findIndex(row => row.includes("EDITOR"))).toBe(53);
+		// Every response row stays reachable: scrollback holds a prefix, and the
+		// screen shows the rest above the pinned editor (copies, never stored twice).
+		expectHistoryAbovePinnedEditor(h);
+		const stored = storedRows(h);
+		expect(stored).toEqual(Array.from({ length: stored.length }, (_, i) => i));
+		expect(transcriptIndices(screenRows(h))[0]!).toBeLessThanOrEqual(stored.length);
 		dialog.dispose();
 		h.composer.stop();
 	});
@@ -156,11 +182,14 @@ describe("composer inline shrink (#11007)", () => {
 		h.widget.retireDisplacedTranscript = false;
 		h.composer.ui.requestRender();
 		await h.scheduler.settle(h.terminal);
-		const after = h.terminal.getScrollBuffer().map(row => Bun.stripANSI(row).trimEnd());
-		expect(
-			after.filter(row => row.startsWith(TRANSCRIPT_PREFIX)).map(row => Number(row.slice(TRANSCRIPT_PREFIX.length))),
-		).toEqual(Array.from({ length: TRANSCRIPT_ROWS }, (_, i) => i));
-		expect(h.terminal.getViewport().findIndex(row => row.includes("EDITOR"))).toBe(ROWS - 1);
+		expectHistoryAbovePinnedEditor(h);
+		const stored = storedRows(h);
+		expect(stored).toEqual(Array.from({ length: stored.length }, (_, i) => i));
+		// Later output pushes the screen's copies away instead of storing them twice.
+		h.hud.rows = ROWS;
+		h.composer.ui.requestRender();
+		await h.scheduler.settle(h.terminal);
+		expect(storedRows(h)).toEqual(Array.from({ length: TRANSCRIPT_ROWS }, (_, i) => i));
 		h.composer.stop();
 	});
 

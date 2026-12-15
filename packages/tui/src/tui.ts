@@ -195,6 +195,12 @@ export interface HistoryBatch {
 export interface TerminalFramePlan {
 	readonly history?: HistoryBatch;
 	readonly viewport: readonly string[];
+	/**
+	 * Leading viewport rows that are blank only to keep the input on the
+	 * bottom row. The renderer shows the end of native history there instead
+	 * when it knows that history.
+	 */
+	readonly fillTop?: number;
 }
 
 /** Ledger rows and their owner tags (see {@link HistoryBatch.owners}). */
@@ -3793,7 +3799,7 @@ export class TUI extends Container {
 			}
 		}
 		if (this.#maybeDeferGhosttyInitialImagePaint()) return;
-		this.#emitPlanFrame(width, height, viewport, plan.history, provider);
+		this.#emitPlanFrame(width, height, viewport, plan.history, provider, false, plan.fillTop ?? 0);
 	}
 
 	/**
@@ -4346,6 +4352,7 @@ export class TUI extends Container {
 		offered: HistoryBatch | undefined,
 		provider: TerminalFrameProvider | undefined,
 		flushing = false,
+		fillTop = 0,
 	): void {
 		// Callers composite their overlays inside the budget pass, so `viewportRows`
 		// is already the complete frame. Bound the store here rather than at
@@ -4493,6 +4500,47 @@ export class TUI extends Container {
 				}
 			}
 		}
+		// Pin padding (TerminalFramePlan.fillTop) gives way to history: the input
+		// stays on the bottom row with the end of history above it, not a band of
+		// blank rows. When the screen's history rows plus this append don't
+		// reach the padding's depth, the missing rows are inserted at the top as
+		// copies of native scrollback's last rows; #mirrorRows deletes them
+		// before any later push, so scrollback never holds them twice.
+		let refillPrefix = "";
+		if (
+			fillTop > 0 &&
+			history?.kind !== "replay" &&
+			restorePrefix === "" &&
+			this.#browseOrigin === undefined &&
+			!provider?.isViewportBrowsing?.() &&
+			this.#backfill === undefined &&
+			!this.#clearScrollbackOnNextRender &&
+			!this.#refillIfShorter &&
+			this.#ledgerAligned &&
+			this.#hasEverRendered &&
+			width === this.#previousWidth &&
+			height === this.#previousHeight &&
+			viewport.length === height &&
+			fillTop < viewport.length &&
+			viewport.slice(0, fillTop).every(row => !/\S/.test(row))
+		) {
+			const top = Math.min(this.#providerViewportTop, height - 1);
+			const insert = Math.max(0, fillTop - top - historyRows.length);
+			const tail = this.#historyTail;
+			if (tail.length >= top + insert && this.#mirrorRows <= top) {
+				if (insert > 0) {
+					const copies = this.#prepareLinesArray(tail.slice(tail.length - top - insert, tail.length - top), width);
+					refillPrefix = `\x1b[1;1H\x1b[${insert}L`;
+					for (let row = 0; row < insert; row++) {
+						refillPrefix += `\x1b[${row + 1};1H${this.#lineRewriteSequence(copies.rows[row]!, width, row, -1, -1, this.#osc66SpacerGlyphWidth(copies.lines, row))}`;
+					}
+					this.#providerViewportTop = top + insert;
+					this.#mirrorRows += insert;
+				}
+				viewport = viewport.slice(fillTop);
+				viewportPadTop = fillTop;
+			}
+		}
 		// History first: it reuses the previous viewport's rows by content, and
 		// the viewport pass replaces that memo with its own rows.
 		const preparedHistory = this.#prepareLinesArray(historyRows, width);
@@ -4634,7 +4682,7 @@ export class TUI extends Container {
 		if (destructiveReset) buffer += `${LINE_TERMINATOR}\x1b[H\x1b[2J\x1b[3J`;
 		for (const sequence of this.#imageBudget.takeTransmits()) append(sequence);
 		for (const sequence of this.#imageBudget.takeVirtualPlacements()) append(sequence);
-		buffer += restorePrefix;
+		buffer += restorePrefix + refillPrefix;
 		if (patch === undefined) buffer += mirrorDelete;
 		const diffable =
 			geometryStable &&

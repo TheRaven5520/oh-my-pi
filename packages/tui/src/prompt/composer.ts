@@ -613,7 +613,7 @@ export class Composer implements TerminalFrameProvider, NativeSurfaceProvider {
 			const visibleHeaderRows = Math.max(0, rows - (mutable.length + drop));
 			this.#retiredHeaderStart = Math.max(0, history.rows.length - visibleHeaderRows);
 		}
-		return { history, viewport: mutable };
+		return topPadding > 0 ? { history, viewport: mutable, fillTop: topPadding } : { history, viewport: mutable };
 	}
 
 	#leaveBrowse(replaced = false): void {
