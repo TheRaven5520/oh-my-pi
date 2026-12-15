@@ -1,6 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import * as fs from "node:fs";
-import * as os from "node:os";
 import path from "node:path";
 import {
 	WRAPPER_ALLOW_HOME_ARG,
@@ -41,52 +39,6 @@ describe("process supervisor", () => {
 		expect(isSupervisedRefreshRequest({ type: "other", sessionFile: "/tmp/session.jsonl", cwd: "/repo" })).toBe(
 			false,
 		);
-		expect(
-			isSupervisedRefreshRequest({
-				type: "omp-refresh",
-				sessionFile: "/tmp/session.jsonl",
-				cwd: "/repo",
-				sendId: 1,
-			}),
-		).toBe(false);
-	});
-
-	test("gives a held message's id to the child of that refresh only", async () => {
-		const env = { ...process.env };
-		for (const key of [
-			"PI_COMPILED",
-			"OMP_SUPERVISOR_CHILD",
-			"OMP_LAUNCHER_OWNS_CLI",
-			"OMP_INTERNAL_REFRESH",
-			"OMP_RELOAD_SEND_ID",
-		])
-			delete env[key];
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-probe-"));
-		try {
-			env.OMP_SUPERVISOR_PROBE_MARKER = path.join(dir, "second");
-			const proc = Bun.spawn([process.execPath, PROBE, "initial"], {
-				cwd: path.resolve(import.meta.dir, ".."),
-				env,
-				stdin: "ignore",
-				stdout: "pipe",
-				stderr: "pipe",
-			});
-			const [exitCode, stdout, stderr] = await Promise.all([
-				proc.exited,
-				new Response(proc.stdout).text(),
-				new Response(proc.stderr).text(),
-			]);
-			expect(exitCode, stderr).toBe(0);
-			const sendIds = stdout
-				.trim()
-				.split("\n")
-				.map(line => JSON.parse(line) as { phase: string; sendId?: string | null })
-				.filter(record => record.phase === "refreshed")
-				.map(record => record.sendId);
-			expect(sendIds).toEqual(["send-1", null]);
-		} finally {
-			fs.rmSync(dir, { recursive: true, force: true });
-		}
 	});
 
 	test("replaces children under one stable parent and preserves wrapper cwd intent", async () => {

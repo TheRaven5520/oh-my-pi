@@ -9,9 +9,10 @@ import {
 } from "@oh-my-pi/pi-coding-agent/central/age-refresh";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import {
-	findPendingReloadSend,
-	RELOAD_SEND_TYPE,
-	RELOAD_SENT_TYPE,
+	claimReloadSend,
+	findUnsentHistoryReloadSend,
+	holdReloadSend,
+	LEGACY_RELOAD_SENT_TYPE,
 	UpdateRefreshController,
 } from "@oh-my-pi/pi-coding-agent/modes/controllers/update-refresh-controller";
 import { TempDir } from "@oh-my-pi/pi-utils";
@@ -187,18 +188,31 @@ describe("UpdateRefreshController", () => {
 		expect(controller.shouldReloadBeforeSend(now + 1_000)).toBe(false);
 	});
 
-	it("hands over only the message named by the refresh, and only once", () => {
+	it("hands the held message to the refresh's own child exactly once, and never sends a leftover", () => {
+		const dir = TempDir.createSync("@omp-reload-send-");
+		dirs.push(dir);
+		const artifacts = path.join(dir.path(), "artifacts");
+		expect(holdReloadSend(artifacts, "hello", 4242)).toBe(artifacts);
+		expect((fs.statSync(path.join(artifacts, "reload-send.json")).mode & 0o777).toString(8)).toBe("600");
+		// A second hold while one is pending must not overwrite it.
+		expect(holdReloadSend(artifacts, "other", 4242)).toBeUndefined();
+		expect(claimReloadSend(artifacts, 4242)).toEqual({ text: "hello", stale: false });
+		expect(claimReloadSend(artifacts, 4242)).toBeUndefined();
+		// A process the refresh did not start (a later plain resume) gets it marked stale.
+		holdReloadSend(artifacts, "crashed", 4242);
+		expect(claimReloadSend(artifacts, 7)).toEqual({ text: "crashed", stale: true });
+		expect(fs.readdirSync(artifacts)).toEqual([]);
+	});
+
+	it("finds an earlier build's unsent history message once it is marked recovered", () => {
 		const entries = [
-			{ type: "custom", customType: RELOAD_SEND_TYPE, data: { id: "a", text: "first" } },
-			{ type: "custom", customType: RELOAD_SENT_TYPE, data: { id: "a" } },
-			{ type: "custom", customType: RELOAD_SEND_TYPE, data: { id: "b", text: "second" } },
+			{ type: "custom", customType: "reload-before-send", data: { id: "a", text: "first" } },
+			{ type: "custom", customType: LEGACY_RELOAD_SENT_TYPE, data: { id: "a" } },
+			{ type: "custom", customType: "reload-before-send", data: { id: "b", text: "second" } },
 		];
-		// An unmatched entry in history is never picked up without its id.
-		expect(findPendingReloadSend(entries, "c")).toBeUndefined();
-		expect(findPendingReloadSend(entries, "a")).toBeUndefined();
-		expect(findPendingReloadSend(entries, "b")).toBe("second");
-		entries.push({ type: "custom", customType: RELOAD_SENT_TYPE, data: { id: "b" } });
-		expect(findPendingReloadSend(entries, "b")).toBeUndefined();
+		expect(findUnsentHistoryReloadSend(entries)).toEqual({ id: "b", text: "second" });
+		entries.push({ type: "custom", customType: LEGACY_RELOAD_SENT_TYPE, data: { id: "b" } });
+		expect(findUnsentHistoryReloadSend(entries)).toBeUndefined();
 	});
 
 	describe("age refresh", () => {

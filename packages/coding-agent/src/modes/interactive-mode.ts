@@ -135,7 +135,7 @@ import { DownloadActivityHud, JudgmentBatchProgressHud } from "./progress-hud";
 import { autosaveApprovedPlan, planSaveFileName } from "../plan-mode/plan-autosave";
 import { resolvePlanModelTransition } from "../plan-mode/model-transition";
 import { buildRefreshInvocation, type RefreshInvocation } from "../process-refresh";
-import { RELOAD_SEND_ENV, requestSupervisedRefresh, SUPERVISED_REFRESH_EXIT_CODE } from "../process-supervisor";
+import { requestSupervisedRefresh, SUPERVISED_REFRESH_EXIT_CODE } from "../process-supervisor";
 import guidedGoalInterviewPrompt from "../prompts/goals/guided-goal-interview.md" with { type: "text" };
 import planFilenamePrompt from "../prompts/system/plan-filename.md" with { type: "text" };
 import planModeApprovedPrompt from "../prompts/system/plan-mode-approved.md" with { type: "text" };
@@ -299,9 +299,10 @@ import { SSHCommandController } from "./controllers/ssh-command-controller";
 import { ForkCommandController } from "./controllers/fork-command-controller";
 import {
 	type AgeRefreshDecision,
-	findPendingReloadSend,
-	RELOAD_SEND_TYPE,
-	RELOAD_SENT_TYPE,
+	claimReloadSend,
+	findUnsentHistoryReloadSend,
+	holdReloadSend,
+	LEGACY_RELOAD_SENT_TYPE,
 	UpdateRefreshController,
 } from "./controllers/update-refresh-controller";
 import { runningExecutablePath } from "../installed-build";
@@ -1786,8 +1787,6 @@ export class InteractiveMode implements InteractiveModeContext {
 	lastLeftTapTime = 0;
 	shutdownRequested = false;
 	#isShuttingDown = false;
-	/** Set by a reload-before-send so this refresh hands its message to the next process only. */
-	#reloadSendId: string | undefined;
 	/** A forced age refresh's grace window is open: nothing new may start. */
 	#ageDraining = false;
 	/**
@@ -7390,8 +7389,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		}
 
 		const cwd = this.sessionManager.getCwd();
-		const sendId = this.#reloadSendId;
-		if (await requestSupervisedRefresh(invocation.sessionFile, cwd, sendId)) {
+		if (await requestSupervisedRefresh(invocation.sessionFile, cwd)) {
 			await postmortem.quit(SUPERVISED_REFRESH_EXIT_CODE);
 			return;
 		}
@@ -7400,7 +7398,7 @@ export class InteractiveMode implements InteractiveModeContext {
 			// their legacy child-wait handoff rather than racing the shell.
 			const child = Bun.spawn([invocation.command, ...invocation.args], {
 				cwd,
-				env: sendId ? { ...invocation.env, [RELOAD_SEND_ENV]: sendId } : invocation.env,
+				env: invocation.env,
 				stdin: "inherit",
 				stdout: "inherit",
 				stderr: "inherit",
@@ -7942,30 +7940,43 @@ export class InteractiveMode implements InteractiveModeContext {
 				!this.#updateRefreshController.shouldReloadBeforeSend()
 			)
 				return send(text);
-			const id = crypto.randomUUID();
-			this.sessionManager.appendCustomEntry(RELOAD_SEND_TYPE, { id, text });
+			const handoff = holdReloadSend(this.sessionManager.getArtifactsDir(), text);
+			if (!handoff) return send(text);
 			this.showStatus("New OMP build installed — reloading, then sending your message…");
-			this.#reloadSendId = id;
 			await this.#updateRefreshController.reloadNow();
-			// Still here: the refresh refused, so send in this process instead.
-			this.#reloadSendId = undefined;
-			this.sessionManager.appendCustomEntry(RELOAD_SENT_TYPE, { id });
-			return send(text);
+			// Still here: the refresh refused. Take the message back unless a new process already did.
+			return claimReloadSend(handoff) ? send(text) : undefined;
 		};
 	}
 
 	/**
-	 * Send the message the refresh that started this process handed over. Only
-	 * that refresh sets the id, so a plain `--resume` of any transcript never sends.
+	 * Send the message a reload-before-send left for this process, once. Only a
+	 * process started by the refresh that held it sends it; a leftover from a
+	 * crashed refresh is put back in the composer unsent. History is never replayed.
 	 */
 	async #sendReloadedMessage(): Promise<void> {
-		const id = process.env[RELOAD_SEND_ENV];
-		delete process.env[RELOAD_SEND_ENV];
-		if (!id) return;
-		const pending = findPendingReloadSend(this.sessionManager.getEntries(), id);
-		if (!pending) return;
-		this.sessionManager.appendCustomEntry(RELOAD_SENT_TYPE, { id });
-		await this.editor.onSubmit?.(pending);
+		const held = claimReloadSend(this.sessionManager.getArtifactsDir()) ?? this.#claimHistoryReloadSend();
+		if (!held) return;
+		if (!held.stale) {
+			await this.editor.onSubmit?.(held.text);
+			return;
+		}
+		if (this.editor.hasDraftContent()) return;
+		this.editor.setText(held.text);
+		this.updateEditorBorderColor();
+		this.showStatus("Restored an unsent message from an interrupted reload; press Enter to send it.");
+	}
+
+	/**
+	 * Builds 8c2c27fe56 and 08225d284e held the message in session history, where
+	 * an older supervisor could strand it. Offer an unanswered one back as a draft,
+	 * once; it is never sent from history.
+	 */
+	#claimHistoryReloadSend(): { text: string; stale: true } | undefined {
+		const pending = findUnsentHistoryReloadSend(this.sessionManager.getEntries());
+		if (!pending) return undefined;
+		this.sessionManager.appendCustomEntry(LEGACY_RELOAD_SENT_TYPE, { id: pending.id });
+		return { text: pending.text, stale: true };
 	}
 
 	async checkShutdownRequested(): Promise<void> {

@@ -1,3 +1,5 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { formatDuration, logger } from "@oh-my-pi/pi-utils";
 import {
 	type AgeRefreshInterrupted,
@@ -12,34 +14,92 @@ import {
 	STOPPED_WORK_KINDS,
 } from "../../central/age-refresh";
 import { type BinaryIdentity, readBinaryIdentity, sameIdentity } from "../../installed-build";
+import { isSupervisedChildProcess } from "../../process-supervisor";
 import { AgentRegistry } from "../../registry/agent-registry";
 import type { InteractiveModeContext } from "../types";
 
 /** How often a draining forced refresh checks whether running work has finished. */
 export const AGE_DRAIN_POLL_MS = 1_000;
 
-/** A message sent while a new build was installed; the reloaded process sends it (not sent to the model). */
-export const RELOAD_SEND_TYPE = "reload-before-send";
-/** Written once that message has been handed back to the composer, so it is sent once. */
-export const RELOAD_SENT_TYPE = "reload-before-send-done";
+/** The message a reload-before-send carries to the next process, beside the session's artifacts. */
+const RELOAD_SEND_FILE = "reload-send.json";
+
+interface ReloadSend {
+	text: string;
+	/** The process that will start the next one: the supervisor that stays across refreshes, or this process for a direct relaunch. */
+	parentPid: number;
+}
 
 /**
- * Text of the message recorded under `id`, unless it was already sent. The id
- * comes only from the refresh that started this process, never from history.
+ * Leave `text` for the process this refresh starts. Written privately and
+ * exclusively; returns the directory to claim it back from, or undefined when it
+ * could not be written (then the caller sends normally).
  */
-export function findPendingReloadSend(
-	entries: readonly { type: string; customType?: string; data?: unknown }[],
-	id: string,
+export function holdReloadSend(
+	dir: string | null,
+	text: string,
+	parentPid = isSupervisedChildProcess() ? process.ppid : process.pid,
 ): string | undefined {
-	let text: string | undefined;
+	if (!dir) return undefined;
+	try {
+		fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+		const payload: ReloadSend = { text, parentPid };
+		fs.writeFileSync(path.join(dir, RELOAD_SEND_FILE), JSON.stringify(payload), { flag: "wx", mode: 0o600 });
+		return dir;
+	} catch (error) {
+		logger.warn("Reload before send: could not hold the message", { error: String(error) });
+		return undefined;
+	}
+}
+
+/**
+ * Take the held message, once: an exclusive rename means only one process gets
+ * it, and the file is deleted. It is returned only to a process started by the
+ * recorded parent (the refresh that held it); anything else, such as a later
+ * plain `--resume` after a crash, gets `stale` instead and must not send it.
+ */
+export function claimReloadSend(
+	dir: string | null,
+	parentPid = process.ppid,
+): { text: string; stale: boolean } | undefined {
+	if (!dir) return undefined;
+	const held = path.join(dir, RELOAD_SEND_FILE);
+	const taken = `${held}.${process.pid}.taken`;
+	try {
+		fs.renameSync(held, taken);
+	} catch {
+		return undefined;
+	}
+	try {
+		const data = JSON.parse(fs.readFileSync(taken, "utf8")) as Partial<ReloadSend>;
+		if (typeof data.text !== "string") return undefined;
+		return { text: data.text, stale: data.parentPid !== parentPid };
+	} catch {
+		return undefined;
+	} finally {
+		fs.rmSync(taken, { force: true });
+	}
+}
+
+/** Session entries the two earlier reload-on-send builds wrote; read only to recover a stranded message. */
+const LEGACY_RELOAD_SEND_TYPE = "reload-before-send";
+export const LEGACY_RELOAD_SENT_TYPE = "reload-before-send-done";
+
+/** The newest message an earlier build held in history and never marked sent. */
+export function findUnsentHistoryReloadSend(
+	entries: readonly { type: string; customType?: string; data?: unknown }[],
+): { id: string; text: string } | undefined {
+	let pending: { id: string; text: string } | undefined;
+	const done = new Set<string>();
 	for (const entry of entries) {
 		if (entry.type !== "custom") continue;
 		const data = entry.data as { id?: unknown; text?: unknown } | undefined;
-		if (data?.id !== id) continue;
-		if (entry.customType === RELOAD_SENT_TYPE) return undefined;
-		if (entry.customType === RELOAD_SEND_TYPE && typeof data.text === "string") text = data.text;
+		if (typeof data?.id !== "string") continue;
+		if (entry.customType === LEGACY_RELOAD_SENT_TYPE) done.add(data.id);
+		else if (entry.customType === LEGACY_RELOAD_SEND_TYPE && typeof data.text === "string")
+			pending = { id: data.id, text: data.text };
 	}
-	return text;
+	return pending && !done.has(pending.id) ? pending : undefined;
 }
 
 /** An `ageRefresh` decision; `start` runs once the reply has been sent. */
