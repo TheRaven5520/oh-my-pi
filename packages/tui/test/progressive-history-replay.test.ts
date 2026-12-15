@@ -176,14 +176,21 @@ describe("TUI.refreshHistoryProgressive", () => {
 		tui.stop();
 	});
 
-	it("writes owed scrollback before a history append lands below it", async () => {
+	it("restarts from the ledger end when a history append lands, instead of writing everything owed at once", async () => {
 		const { terminal, provider, tui, scheduler } = await setup(rows(40));
 		terminal.backlog = 1 << 20;
 		provider.present(rows(60, "expanded"));
 		tui.refreshHistoryProgressive();
+		await scheduler.advance(terminal, 20);
+		provider.calls = [];
 		provider.ledger = [...provider.ledger, "appended 0", "appended 1"];
 		tui.requestRender();
-		await scheduler.settle(terminal);
+		await scheduler.advance(terminal, 20);
+		// No piece of the dropped replay ran to catch up; a new one began at the end.
+		expect(provider.calls[0]).toBe("tail:10");
+		expect(screen(terminal)).toEqual([...provider.ledger.slice(-8), "live", "editor"]);
+		terminal.backlog = 0;
+		await scheduler.settle(terminal, 1000);
 		expect(provider.completed).toBe(1);
 		expect(plain(terminal)).toEqual([...provider.ledger, "live", "editor"]);
 		tui.stop();

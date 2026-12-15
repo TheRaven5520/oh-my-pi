@@ -169,8 +169,12 @@ show follow the last piece; the ledger is aligned again once all are written.
 A second call cancels the owed steps and starts over in the newest
 presentation. While browsing, the browse window already renders the current
 presentation, so the replay waits until browsing ends. A frame that must push
-rows into scrollback (a history append or a taller viewport), `stop()`, and a
-native-history snapshot first write every owed row in one piece; a resize or
+rows into scrollback (a history append or a taller viewport) drops the owed
+steps and, once its batch is accepted, starts a new progressive replay from
+the ledger's end, whose first piece erases and rewrites scrollback in order:
+writing every owed row first rendered the whole ledger in one blocking step,
+so keys pressed in a burst of Ctrl+O waited over a second. `stop()` and a
+native-history snapshot still write every owed row in one piece; a resize or
 a destructive reset drops them for the full rebuild. Without synchronized
 output each piece would flash, so the atomic replay stays the path there, as
 it does for a ledger shorter than the screen, native tool links, and inline

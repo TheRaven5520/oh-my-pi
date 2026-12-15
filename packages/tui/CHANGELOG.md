@@ -1,6 +1,8 @@
 # Changelog
 
 ## [Unreleased]
+### Fixed
+- Rapid Ctrl+O presses no longer stall: a frame that pushes rows into scrollback while a progressive replay still owes rows used to render the whole remaining ledger in one blocking step (about 1 s on a long session, then megabytes for tmux to drain), so each press took 1.4-2 s to show. It now drops the owed rows and restarts the progressive replay from the ledger's end; each press shows in under ~120 ms and scrollback still ends complete and in order.
 ### Added
 - `TUI.refreshHistoryProgressive()` re-presents committed history after a transcript-wide presentation change without blocking: the same frame repaints the screen from the ledger's end, then the rest of native scrollback is rewritten top-down in budgeted, synchronized pieces behind the unchanged screen while input and other frames keep running. Calling again cancels the owed pieces. Providers opt in with `TerminalFrameProvider.beginProgressiveHistoryReplay(width, tailRows)` (`ProgressiveHistoryReplay`; `Composer` implements it on `TranscriptContainer.beginProgressiveReplay`, which renders the ledger's end first); without synchronized output or provider support it falls back to `refreshHistory()`. `Terminal.measureOutputBacklog()` reads the output backlog fresh for pacing.
 - The terminal marks a reply that resumes after thinking or tools with a dim `↳` in its gutter, even when the activity is hidden. The first answer after a typed, `/skill:` or collab prompt stays unmarked.

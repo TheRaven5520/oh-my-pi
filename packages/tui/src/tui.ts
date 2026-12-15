@@ -3779,8 +3779,18 @@ export class TUI extends Container {
 			// A browse frame paints from row zero; leaving browsing restores the borrowed top.
 			const top = provider.isViewportBrowsing?.() ? 0 : (this.#browseOrigin?.top ?? this.#providerViewportTop);
 			if (this.#clearScrollbackOnNextRender) this.#cancelBackfill();
-			// Rows this frame pushes into scrollback belong below the owed ones.
-			else if (plan.history !== undefined || top + viewport.length > height) this.#finishBackfill();
+			// Rows this frame pushes into scrollback would land above the owed
+			// ones. Writing everything owed first renders the whole ledger in one
+			// blocking step (a second or more on a long session, then megabytes
+			// for the terminal to drain), so keys pressed meanwhile wait. Drop
+			// the owed rows instead: once this frame's batch is accepted, a new
+			// progressive replay repaints from the ledger's end and its first
+			// piece erases and rewrites scrollback in order.
+			else if (plan.history !== undefined || top + viewport.length > height) {
+				this.#cancelBackfill();
+				this.#progressiveReplayRequested = true;
+				this.requestRender();
+			}
 		}
 		if (this.#maybeDeferGhosttyInitialImagePaint()) return;
 		this.#emitPlanFrame(width, height, viewport, plan.history, provider);
