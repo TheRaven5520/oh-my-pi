@@ -7,6 +7,7 @@
 - `shellQuote` POSIX single-quotes a shell argument; it replaces the private copies in coding-agent.
 ### Changed
 
+- `formatDuration` separates compound units with a space (`4m 34s`, `2h 30m`, `3d 2h`), matching the stats dashboard; this changes every label built on it, including tool time labels, the Working pulse, `Thought for …`, the turn time, the jobs panel and status-line reset times.
 - The `NODE_EXTRA_CA_CERTS` fetch wrapper reuses one merged root-plus-extra CA list instead of rebuilding it for every request.
 
 ### Fixed

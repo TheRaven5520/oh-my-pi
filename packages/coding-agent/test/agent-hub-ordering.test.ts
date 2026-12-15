@@ -629,7 +629,7 @@ describe("Agent hub row ordering", () => {
 			expect(rendered).toContain("1 running");
 			expect(rendered).toContain("Flat");
 			expect(rendered).toContain("By parent");
-			expect(rendered).toContain("$0.213 · 2m14s active · 12 req · 27 tools · 18K tok");
+			expect(rendered).toContain("$0.213 · 2m 14s active · 12 req · 27 tools · 18K tok");
 			expect(rendered).toContain("read · src/session/agent-session.ts");
 			expect(rendered).toContain("31K/128K 24%");
 			const createdDate = new Date(createdAt);
@@ -729,7 +729,7 @@ describe("Agent hub row ordering", () => {
 			expect(rendered).toContain("3.7K tok");
 			expect(rendered).toContain("8 req");
 			expect(rendered).toContain("12 tools");
-			expect(rendered).toContain("2m11s active agent time");
+			expect(rendered).toContain("2m 11s active agent time");
 
 			const running = renderedRosterEntry(hub, "Running", 160);
 			expect(running).toContain("$0.123");
@@ -740,7 +740,7 @@ describe("Agent hub row ordering", () => {
 
 			const completed = renderedRosterEntry(hub, "Completed", 160);
 			expect(completed).toContain("$0.457");
-			expect(completed).toContain("2m5s");
+			expect(completed).toContain("2m 5s");
 			expect(completed).toContain("5 req");
 			expect(completed).toContain("8 tools");
 			expect(completed).toContain("2.5K tok");

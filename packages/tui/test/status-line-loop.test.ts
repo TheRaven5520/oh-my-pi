@@ -80,7 +80,7 @@ describe("status line loop mode segment", () => {
 			}),
 		);
 
-		expect(Bun.stripANSI(rendered.content)).toBe(withIcon(theme.icon.loop, "Loop running 1m30s left"));
+		expect(Bun.stripANSI(rendered.content)).toBe(withIcon(theme.icon.loop, "Loop running 1m 30s left"));
 	});
 
 	it("distinguishes a paused loop from an active loop", () => {

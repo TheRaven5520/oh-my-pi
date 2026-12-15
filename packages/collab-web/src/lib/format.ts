@@ -28,16 +28,16 @@ export function fmtCost(usd: number): string {
 	return `$${usd >= 1 ? usd.toFixed(2) : usd.toFixed(3)}`;
 }
 
-/** "847ms", "12.3s", "4m05s", "1h12m". */
+/** "847ms", "12.3s", "4m 05s", "1h 12m". */
 export function fmtDuration(ms: number): string {
 	if (!Number.isFinite(ms) || ms < 0) return "0ms";
 	if (ms < 1000) return `${Math.round(ms)}ms`;
 	const s = ms / 1000;
 	if (s < 60) return `${s.toFixed(1)}s`;
 	const min = Math.floor(s / 60);
-	if (min < 60) return `${min}m${String(Math.round(s % 60)).padStart(2, "0")}s`;
+	if (min < 60) return `${min}m ${String(Math.round(s % 60)).padStart(2, "0")}s`;
 	const h = Math.floor(min / 60);
-	return `${h}h${String(min % 60).padStart(2, "0")}m`;
+	return `${h}h ${String(min % 60).padStart(2, "0")}m`;
 }
 
 /** "now", "42s ago", "5m ago", "3h ago", "2d ago". Input: epoch ms. */

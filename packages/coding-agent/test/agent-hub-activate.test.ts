@@ -422,7 +422,7 @@ describe("Agent hub Enter activation", () => {
 		const workerEntry = renderedRosterEntry(hub, "Worker", 120).replace(/\s+/g, " ");
 		expect(workerEntry).toContain("SMOL");
 		expect(workerEntry).toContain("$0.123");
-		expect(workerEntry).toContain("1m30s");
+		expect(workerEntry).toContain("1m 30s");
 		expect(workerEntry).toContain("1 req");
 		expect(workerEntry).toContain("2 tools");
 		expect(workerEntry).toContain("135 tok");

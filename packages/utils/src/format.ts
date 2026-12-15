@@ -5,7 +5,7 @@ const DAY = 24 * HOUR;
 
 /**
  * Format a duration in milliseconds to a short human-readable string.
- * Examples: "123ms", "1.5s", "30m15s", "2h30m", "3d2h"
+ * Examples: "123ms", "1.5s", "30m 15s", "2h 30m", "3d 2h"
  */
 export function formatDuration(ms: number): string {
 	if (!Number.isFinite(ms) || ms <= 0) return "0ms";
@@ -14,16 +14,16 @@ export function formatDuration(ms: number): string {
 	if (ms < HOUR) {
 		const mins = Math.floor(ms / MIN);
 		const secs = Math.floor((ms % MIN) / SEC);
-		return secs > 0 ? `${mins}m${secs}s` : `${mins}m`;
+		return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
 	}
 	if (ms < DAY) {
 		const hours = Math.floor(ms / HOUR);
 		const mins = Math.floor((ms % HOUR) / MIN);
-		return mins > 0 ? `${hours}h${mins}m` : `${hours}h`;
+		return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
 	}
 	const days = Math.floor(ms / DAY);
 	const hours = Math.floor((ms % DAY) / HOUR);
-	return hours > 0 ? `${days}d${hours}h` : `${days}d`;
+	return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
 }
 
 /**
