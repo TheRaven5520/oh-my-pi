@@ -18,6 +18,28 @@ import type { InteractiveModeContext } from "../types";
 /** How often a draining forced refresh checks whether running work has finished. */
 export const AGE_DRAIN_POLL_MS = 1_000;
 
+/** A message sent while a new build was installed; the reloaded process sends it (not sent to the model). */
+export const RELOAD_SEND_TYPE = "reload-before-send";
+/** Written once that message has been handed back to the composer, so it is sent once. */
+export const RELOAD_SENT_TYPE = "reload-before-send-done";
+
+/** The newest message a reload-before-send left for this process, unless already sent. */
+export function findPendingReloadSend(
+	entries: readonly { type: string; customType?: string; data?: unknown }[],
+): { id: string; text: string } | undefined {
+	let pending: { id: string; text: string } | undefined;
+	const done = new Set<string>();
+	for (const entry of entries) {
+		if (entry.type !== "custom") continue;
+		const data = entry.data as { id?: unknown; text?: unknown } | undefined;
+		if (typeof data?.id !== "string") continue;
+		if (entry.customType === RELOAD_SENT_TYPE) done.add(data.id);
+		else if (entry.customType === RELOAD_SEND_TYPE && typeof data.text === "string")
+			pending = { id: data.id, text: data.text };
+	}
+	return pending && !done.has(pending.id) ? pending : undefined;
+}
+
 /** An `ageRefresh` decision; `start` runs once the reply has been sent. */
 export interface AgeRefreshDecision {
 	result: CentralAgeRefreshResult;
@@ -117,6 +139,30 @@ export class UpdateRefreshController {
 		if (!this.#path || !this.#startup) return undefined;
 		const current = readBinaryIdentity(this.#path);
 		return current && !sameIdentity(current, this.#startup) ? current : undefined;
+	}
+
+	/**
+	 * Whether a message being sent should first restart this chat into a newly
+	 * installed build: the new file has sat unchanged for the recheck interval
+	 * (an atomic install keeps the staged file's time), and nothing but the send
+	 * itself is in the way.
+	 */
+	shouldReloadBeforeSend(now = Date.now()): boolean {
+		if (this.#refreshing) return false;
+		const changed = this.installedBuildChanged();
+		if (!changed || now - changed.mtimeMs < this.#recheckMs) return false;
+		return autoRefreshBlocker(this.#ctx, this.#extraBlocker) === undefined;
+	}
+
+	/** Restart now; resolves only when the refresh refused to proceed. */
+	async reloadNow(): Promise<void> {
+		this.#clearTimer();
+		this.#refreshing = true;
+		try {
+			await this.#ctx.refresh();
+		} finally {
+			this.#refreshing = false;
+		}
 	}
 
 	/** Called when a turn has fully settled. */

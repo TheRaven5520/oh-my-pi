@@ -8,7 +8,12 @@ import {
 	withRunningTurn,
 } from "@oh-my-pi/pi-coding-agent/central/age-refresh";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { UpdateRefreshController } from "@oh-my-pi/pi-coding-agent/modes/controllers/update-refresh-controller";
+import {
+	findPendingReloadSend,
+	RELOAD_SEND_TYPE,
+	RELOAD_SENT_TYPE,
+	UpdateRefreshController,
+} from "@oh-my-pi/pi-coding-agent/modes/controllers/update-refresh-controller";
 import { TempDir } from "@oh-my-pi/pi-utils";
 import { createInteractiveModeContext } from "../../helpers/interactive-mode-context";
 
@@ -168,6 +173,29 @@ describe("UpdateRefreshController", () => {
 		controller.onTurnSettled();
 		vi.advanceTimersByTime(100);
 		expect(ctx.refresh).not.toHaveBeenCalled();
+	});
+
+	it("reloads before a send only once a new build has settled and nothing else blocks", () => {
+		const { controller, install, block } = setup();
+		const now = Date.now();
+		expect(controller.shouldReloadBeforeSend(now)).toBe(false);
+		install("new build");
+		// Written moments ago: it may still be landing.
+		expect(controller.shouldReloadBeforeSend(now)).toBe(false);
+		expect(controller.shouldReloadBeforeSend(now + 1_000)).toBe(true);
+		block("background jobs running");
+		expect(controller.shouldReloadBeforeSend(now + 1_000)).toBe(false);
+	});
+
+	it("hands the held message to the reloaded process exactly once", () => {
+		const entries = [
+			{ type: "custom", customType: RELOAD_SEND_TYPE, data: { id: "a", text: "first" } },
+			{ type: "custom", customType: RELOAD_SENT_TYPE, data: { id: "a" } },
+			{ type: "custom", customType: RELOAD_SEND_TYPE, data: { id: "b", text: "second" } },
+		];
+		expect(findPendingReloadSend(entries)).toEqual({ id: "b", text: "second" });
+		entries.push({ type: "custom", customType: RELOAD_SENT_TYPE, data: { id: "b" } });
+		expect(findPendingReloadSend(entries)).toBeUndefined();
 	});
 
 	describe("age refresh", () => {

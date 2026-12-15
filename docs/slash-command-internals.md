@@ -40,6 +40,8 @@ A compiled OMP records the identity (device, inode, size, mtime) of its executab
 
 Idle means: not streaming; no queued messages, pending background wakes, running async jobs, running subagents or open forks; not viewing a focused agent; not in a collab session, unpaused loop or goal mode; no open dialog, `/btw`/`/omfg`/`/cleanse` request, live voice session, or unsent draft (text or images); and a saved session file. While blocked it rechecks every five seconds without starting work. Source/SDK launches have no installed binary and never auto-refresh.
 
+Sending a message also checks. If a new build has sat unchanged for five seconds and the chat is otherwise idle, Enter records the message in the session, refreshes, and the new process sends it once. Slash commands, messages with attached images, and a focused subagent view send in the running process as before. If the refresh refuses, the message is sent in the running process.
+
 ## 1) Discovery model
 
 Slash commands are a capability (`id: "slash-commands"`) keyed by command name (`key: cmd => cmd.name`).

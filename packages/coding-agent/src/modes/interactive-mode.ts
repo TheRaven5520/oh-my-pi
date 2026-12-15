@@ -297,7 +297,13 @@ import { SelectorController } from "./controllers/selector-controller";
 import { SessionFocusController } from "./controllers/session-focus-controller";
 import { SSHCommandController } from "./controllers/ssh-command-controller";
 import { ForkCommandController } from "./controllers/fork-command-controller";
-import { type AgeRefreshDecision, UpdateRefreshController } from "./controllers/update-refresh-controller";
+import {
+	type AgeRefreshDecision,
+	findPendingReloadSend,
+	RELOAD_SEND_TYPE,
+	RELOAD_SENT_TYPE,
+	UpdateRefreshController,
+} from "./controllers/update-refresh-controller";
 import { runningExecutablePath } from "../installed-build";
 import { isForkAgentId } from "../registry/fork-agent-id";
 import { TanCommandController } from "./controllers/tan-command-controller";
@@ -2539,6 +2545,7 @@ export class InteractiveMode implements InteractiveModeContext {
 
 		this.#inputController.setupKeyHandlers();
 		this.#inputController.setupEditorSubmitHandler();
+		this.#reloadBeforeSend();
 		this.#inputController.syncDraftBacklogIndicator();
 		this.#eventBusUnsubscribers.push(
 			this.session.registerSessionChangeCallback(() => this.#inputController.syncDraftBacklogIndicator()),
@@ -2895,6 +2902,9 @@ export class InteractiveMode implements InteractiveModeContext {
 		void this.#restoreAgeRefreshCheckpoint().catch(error => {
 			logger.warn("Age refresh: restoring the checkpoint failed", { error: String(error) });
 			this.showWarning(`Could not restore everything from before the automatic refresh: ${String(error)}`);
+		});
+		void this.#sendReloadedMessage().catch(error => {
+			this.showError(`Could not send the message from before the reload: ${String(error)}`);
 		});
 	}
 
@@ -7912,6 +7922,41 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.#updateRefreshController.onTurnSettled();
 	}
 
+	/**
+	 * Sending a message while a newer OMP build is installed restarts into it
+	 * first; the new process sends the message. Slash commands, attachments and
+	 * subagent views send as before.
+	 */
+	#reloadBeforeSend(): void {
+		const send = this.editor.onSubmit;
+		if (!send) return;
+		this.editor.onSubmit = async (text: string) => {
+			if (
+				!text.trim() ||
+				text.trimStart().startsWith("/") ||
+				this.focusedAgentId ||
+				this.editor.pendingImages.length > 0 ||
+				!this.#updateRefreshController.shouldReloadBeforeSend()
+			)
+				return send(text);
+			const id = crypto.randomUUID();
+			this.sessionManager.appendCustomEntry(RELOAD_SEND_TYPE, { id, text });
+			this.showStatus("New OMP build installed — reloading, then sending your message…");
+			await this.#updateRefreshController.reloadNow();
+			// Still here: the refresh refused, so send in this process instead.
+			this.sessionManager.appendCustomEntry(RELOAD_SENT_TYPE, { id });
+			return send(text);
+		};
+	}
+
+	/** Send the message a reload-before-send handed to this process, once. */
+	async #sendReloadedMessage(): Promise<void> {
+		const pending = findPendingReloadSend(this.sessionManager.getEntries());
+		if (!pending) return;
+		this.sessionManager.appendCustomEntry(RELOAD_SENT_TYPE, { id: pending.id });
+		await this.editor.onSubmit?.(pending.text);
+	}
+
 	async checkShutdownRequested(): Promise<void> {
 		if (!this.shutdownRequested || this.isShuttingDown) return;
 		// Quiesce in a loop: an admitted submission that settles may have started a turn
@@ -7997,6 +8042,7 @@ export class InteractiveMode implements InteractiveModeContext {
 
 		this.#inputController.setupKeyHandlers();
 		this.#inputController.setupEditorSubmitHandler();
+		this.#reloadBeforeSend();
 
 		void this.refreshSlashCommandState().catch(error => {
 			logger.warn("Failed to refresh slash command state for custom editor", {
