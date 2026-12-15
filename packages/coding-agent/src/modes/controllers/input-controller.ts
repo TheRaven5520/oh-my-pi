@@ -3199,11 +3199,14 @@ export class InputController {
 		this.ctx.chatContainer.setToolDisplayState(state);
 		this.ctx.syncWorkingPulse();
 		if (state !== "verbose") this.ctx.ui.clearInlineImages();
+		// The notice goes in first so the repaint below carries it: a second
+		// frame right behind the repaint lands while tmux is still redrawing
+		// the first, and tmux then leaves the caret hidden until it ends.
+		this.ctx.showStatus(`Tool display: ${state}`);
 		// Re-present retired history, retaining the editor, focus and mounted
 		// components: the screen first, the rest of scrollback behind it.
 		this.ctx.chatContainer.resetStableEmission();
 		this.ctx.ui.refreshHistoryProgressive();
-		this.ctx.showStatus(`Tool display: ${state}`);
 	}
 
 	setToolsExpanded(expanded: boolean): void {
@@ -3231,10 +3234,10 @@ export class InputController {
 		// streaming (visible); forget that emission ledger so the refresh
 		// re-renders them under the new visibility instead of replaying the
 		// captured reasoning (#10177).
+		// The notice first, so the repaint carries it (see setToolDisplayState).
+		this.ctx.showStatus(`Thinking blocks: ${this.ctx.hideThinkingBlock ? "hidden" : "visible"}`);
 		this.ctx.chatContainer.resetStableEmission();
 		this.ctx.ui.refreshHistoryProgressive();
-
-		this.ctx.showStatus(`Thinking blocks: ${this.ctx.hideThinkingBlock ? "hidden" : "visible"}`);
 	}
 
 	async openExternalEditor(): Promise<void> {
