@@ -17,7 +17,7 @@ describe("InputController thinking visibility", () => {
 		const setHideThinkingBlock = assistant.setHideThinkingBlock as Mock<(hidden: boolean) => void>;
 		const settings = Settings.isolated();
 		const showStatus = vi.fn();
-		const refreshHistory = vi.fn();
+		const refreshHistoryProgressive = vi.fn();
 		const ctx = {
 			hideThinkingBlock: false,
 			effectiveHideThinkingBlock: true, // thinking is off → effective is true
@@ -27,7 +27,7 @@ describe("InputController thinking visibility", () => {
 			streamingComponent: undefined,
 			streamingMessage: undefined,
 			showStatus,
-			ui: { refreshHistory },
+			ui: { refreshHistoryProgressive },
 		} as unknown as InteractiveModeContext;
 
 		new InputController(ctx).toggleThinkingBlockVisibility();
@@ -35,7 +35,7 @@ describe("InputController thinking visibility", () => {
 		expect(ctx.hideThinkingBlock).toBe(true);
 		expect(cfgHideThinkingBlock.get(settings)).toBe(true);
 		expect(setHideThinkingBlock).toHaveBeenCalledWith(true);
-		expect(refreshHistory).toHaveBeenCalledTimes(1);
+		expect(refreshHistoryProgressive).toHaveBeenCalledTimes(1);
 		expect(showStatus).toHaveBeenCalledWith("Thinking blocks: hidden");
 	});
 
@@ -45,7 +45,7 @@ describe("InputController thinking visibility", () => {
 		const settings = Settings.isolated();
 		const showStatus = vi.fn();
 		const resetOrder: string[] = [];
-		const refreshHistory = vi.fn(() => resetOrder.push("display"));
+		const refreshHistoryProgressive = vi.fn(() => resetOrder.push("display"));
 		const resetStableEmission = vi.fn(() => resetOrder.push("stable emission"));
 		const ctx = {
 			hideThinkingBlock: false,
@@ -62,7 +62,7 @@ describe("InputController thinking visibility", () => {
 			streamingComponent: undefined,
 			streamingMessage: undefined,
 			showStatus,
-			ui: { refreshHistory },
+			ui: { refreshHistoryProgressive },
 		} as unknown as InteractiveModeContext;
 
 		new InputController(ctx).toggleThinkingBlockVisibility();
@@ -71,7 +71,7 @@ describe("InputController thinking visibility", () => {
 		expect(cfgHideThinkingBlock.get(settings)).toBe(true);
 		expect(setHideThinkingBlock).toHaveBeenCalledWith(true);
 		expect(resetStableEmission).toHaveBeenCalledTimes(1);
-		expect(refreshHistory).toHaveBeenCalledTimes(1);
+		expect(refreshHistoryProgressive).toHaveBeenCalledTimes(1);
 		expect(resetOrder).toEqual(["stable emission", "display"]);
 		expect(showStatus).toHaveBeenCalledWith("Thinking blocks: hidden");
 	});
@@ -81,7 +81,7 @@ describe("InputController thinking visibility", () => {
 		const setHideThinkingBlock = assistant.setHideThinkingBlock as Mock<(hidden: boolean) => void>;
 		const settings = Settings.isolated();
 		const showStatus = vi.fn();
-		const refreshHistory = vi.fn();
+		const refreshHistoryProgressive = vi.fn();
 		const ctx = {
 			hideThinkingBlock: false,
 			effectiveHideThinkingBlock: true,
@@ -92,7 +92,7 @@ describe("InputController thinking visibility", () => {
 			streamingComponent: undefined,
 			streamingMessage: undefined,
 			showStatus,
-			ui: { refreshHistory },
+			ui: { refreshHistoryProgressive },
 		} as unknown as InteractiveModeContext;
 
 		new InputController(ctx).toggleThinkingBlockVisibility();
@@ -100,7 +100,7 @@ describe("InputController thinking visibility", () => {
 		expect(ctx.hideThinkingBlock).toBe(true);
 		expect(cfgHideThinkingBlock.get(settings)).toBe(true);
 		expect(setHideThinkingBlock).toHaveBeenCalledWith(true);
-		expect(refreshHistory).toHaveBeenCalledTimes(1);
+		expect(refreshHistoryProgressive).toHaveBeenCalledTimes(1);
 		expect(showStatus).toHaveBeenCalledWith("Thinking blocks: hidden");
 	});
 
@@ -110,7 +110,7 @@ describe("InputController thinking visibility", () => {
 		const settings = Settings.isolated();
 		cfgHideThinkingBlock.set(settings, true);
 		const showStatus = vi.fn();
-		const refreshHistory = vi.fn();
+		const refreshHistoryProgressive = vi.fn();
 		const ctx = {
 			hideThinkingBlock: true,
 			effectiveHideThinkingBlock: true, // thinking is off → effective is true
@@ -120,7 +120,7 @@ describe("InputController thinking visibility", () => {
 			streamingComponent: undefined,
 			streamingMessage: undefined,
 			showStatus,
-			ui: { refreshHistory },
+			ui: { refreshHistoryProgressive },
 		} as unknown as InteractiveModeContext;
 
 		new InputController(ctx).toggleThinkingBlockVisibility();
@@ -128,7 +128,7 @@ describe("InputController thinking visibility", () => {
 		expect(ctx.hideThinkingBlock).toBe(false);
 		expect(cfgHideThinkingBlock.get(settings)).toBe(false);
 		expect(setHideThinkingBlock).toHaveBeenCalledWith(false);
-		expect(refreshHistory).toHaveBeenCalledTimes(1);
+		expect(refreshHistoryProgressive).toHaveBeenCalledTimes(1);
 		expect(showStatus).toHaveBeenCalledWith("Thinking blocks: visible");
 	});
 });

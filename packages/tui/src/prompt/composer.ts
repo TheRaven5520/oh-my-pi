@@ -10,6 +10,7 @@ import {
 	type Component,
 	Container,
 	type HistoryBatch,
+	type ProgressiveHistoryReplay,
 	type ResizeScrollbackMode,
 	type TerminalFramePlan,
 	type TerminalFrameProvider,
@@ -316,7 +317,8 @@ export class Composer implements TerminalFrameProvider, NativeSurfaceProvider {
 	#transientChromeFloor: number | undefined;
 	#anchorAfterInlineRetirement = false;
 	#browsing = false;
-	#browseHistoryChanged = false;
+	/** A history change made while browsing, replayed when browsing ends: one block, or every block. */
+	#browseHistoryChanged: false | "block" | "all" = false;
 	#browseAnchor: TranscriptWindowAnchor | undefined;
 	#browseTranscript: TranscriptContainer | undefined;
 	#browseDelta = 0;
@@ -622,9 +624,11 @@ export class Composer implements TerminalFrameProvider, NativeSurfaceProvider {
 		const changed = this.#browseHistoryChanged;
 		this.#browseHistoryChanged = false;
 		// A replaced transcript or lost borrowed rows need the full rebuild; a
-		// toggled block needs only the screen rewritten.
+		// toggled block needs only the screen rewritten, and a transcript-wide
+		// toggle the progressive replay.
 		if (replaced || !this.ui.canRestoreBorrowedViewport()) this.ui.resetDisplay();
-		else if (changed) this.ui.refreshHistory();
+		else if (changed === "all") this.ui.refreshHistoryProgressive();
+		else if (changed === "block") this.ui.refreshHistory();
 	}
 
 	#renderBrowseFrame(
@@ -874,7 +878,7 @@ export class Composer implements TerminalFrameProvider, NativeSurfaceProvider {
 		if (!retained || blockToolId(owner, blockAgentIds(owner)) === undefined) return false;
 		if (!(owner as ClickBlock).toggleClickExpansion?.()) return false;
 		if (this.#browsing) {
-			this.#browseHistoryChanged = true;
+			this.#browseHistoryChanged ||= "block";
 			this.ui.requestRender();
 		} else this.ui.refreshHistory();
 		return true;
@@ -893,7 +897,7 @@ export class Composer implements TerminalFrameProvider, NativeSurfaceProvider {
 		const entry = this.#toolClickTargets.get(id);
 		if (entry === undefined || !entry.target.toggleClickExpansion()) return false;
 		if (this.#browsing) {
-			this.#browseHistoryChanged = true;
+			this.#browseHistoryChanged ||= "block";
 			this.ui.requestRender();
 			return true;
 		}
@@ -969,6 +973,50 @@ export class Composer implements TerminalFrameProvider, NativeSurfaceProvider {
 			return;
 		}
 		this.#startHistoryReplay();
+	}
+
+	/**
+	 * Committed history (a retired header, then the transcript ledger) rendered
+	 * end first for {@link TUI.refreshHistoryProgressive}. The browse window
+	 * already renders the current presentation, so while browsing the change is
+	 * recorded and replayed when browsing ends.
+	 */
+	beginProgressiveHistoryReplay(width: number, tailRows: number): ProgressiveHistoryReplay | undefined {
+		if (!this.#started || this.#stopped || this.#offeredHistory !== undefined || !this.#runtimeMounted)
+			return undefined;
+		if (this.#browsing) {
+			this.#browseHistoryChanged = "all";
+			return undefined;
+		}
+		const transcript = this.#runtimeChildren.find(root => root instanceof TranscriptContainer);
+		if (!(transcript instanceof TranscriptContainer)) return undefined;
+		const cursor = transcript.beginProgressiveReplay(width, tailRows);
+		if (cursor === undefined) return undefined;
+		this.#anchorAfterInlineRetirement = false;
+		this.#historyReplayRequested = false;
+		this.#headerReplayPending = false;
+		let headerRows: readonly string[] = [];
+		if (this.#headerRetired && (this.#retiredHeaderRows?.length ?? 0) > 0) {
+			const recomposed = this.#header.render(width);
+			headerRows = recomposed.length > 0 ? [...recomposed, ""] : this.#reflowRetiredHeader(width, 0);
+		}
+		let headerPending = headerRows.length > 0;
+		return {
+			tail: cursor.tail,
+			next: budgetMs => {
+				const piece = cursor.next(budgetMs);
+				if (!headerPending) return piece;
+				headerPending = false;
+				return {
+					rows: [...headerRows, ...piece.rows],
+					owners: [...Array.from(headerRows, () => undefined), ...piece.owners],
+					done: piece.done,
+				};
+			},
+			complete: () => {
+				if (headerRows.length > 0) this.#retiredHeaderRows = headerRows;
+			},
+		};
 	}
 
 	/** Forces every currently eligible finalized prefix to retire before stop. */

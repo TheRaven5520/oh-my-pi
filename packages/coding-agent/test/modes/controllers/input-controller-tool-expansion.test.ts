@@ -16,7 +16,7 @@ describe("InputController tool display state", () => {
 	it("cycles hidden, claude, verbose and persists each state without changing thinking", () => {
 		const expandable = { setExpanded: vi.fn() };
 		const pending = { setExpanded: vi.fn() };
-		const refreshHistory = vi.fn();
+		const refreshHistoryProgressive = vi.fn();
 		const ctx = {
 			toolDisplayState: "hidden",
 			syncWorkingPulse: vi.fn(),
@@ -25,7 +25,7 @@ describe("InputController tool display state", () => {
 			settings: Settings.isolated(),
 			chatContainer: { children: [expandable], setToolDisplayState: vi.fn(), resetStableEmission: vi.fn() },
 			pendingMessagesContainer: { children: [pending] },
-			ui: { refreshHistory, clearInlineImages: vi.fn() },
+			ui: { refreshHistoryProgressive, clearInlineImages: vi.fn() },
 			showStatus: vi.fn(),
 		} as unknown as InteractiveModeContext;
 		const controller = new InputController(ctx);
@@ -38,7 +38,7 @@ describe("InputController tool display state", () => {
 			expect(pending.setExpanded).toHaveBeenLastCalledWith(state === "verbose");
 			expect(ctx.hideThinkingBlock).toBe(true);
 		}
-		expect(refreshHistory).toHaveBeenCalledTimes(3);
+		expect(refreshHistoryProgressive).toHaveBeenCalledTimes(3);
 	});
 });
 
@@ -124,7 +124,7 @@ describe("InputController tool activity visibility", () => {
 		const rebuildChatFromMessages = vi.fn();
 		const settings = Settings.isolated();
 		const clearInlineImages = vi.fn();
-		const refreshHistory = vi.fn();
+		const refreshHistoryProgressive = vi.fn();
 		const showStatus = vi.fn();
 		const setToolDisplayState = vi.fn();
 		const ctx = {
@@ -136,7 +136,7 @@ describe("InputController tool activity visibility", () => {
 			pendingMessagesContainer: new Container(),
 			rebuildChatFromMessages,
 			showStatus,
-			ui: { clearInlineImages, refreshHistory },
+			ui: { clearInlineImages, refreshHistoryProgressive },
 		};
 		const controller = new InputController(ctx as unknown as InteractiveModeContext) as unknown as InputController & {
 			toggleToolActivityVisibility(): void;
@@ -151,8 +151,10 @@ describe("InputController tool activity visibility", () => {
 		expect(addChild).not.toHaveBeenCalled();
 		expect(rebuildChatFromMessages).not.toHaveBeenCalled();
 		expect(clearInlineImages).toHaveBeenCalledTimes(1);
-		expect(refreshHistory).toHaveBeenCalledTimes(1);
-		expect(clearInlineImages.mock.invocationCallOrder[0]).toBeLessThan(refreshHistory.mock.invocationCallOrder[0]);
+		expect(refreshHistoryProgressive).toHaveBeenCalledTimes(1);
+		expect(clearInlineImages.mock.invocationCallOrder[0]).toBeLessThan(
+			refreshHistoryProgressive.mock.invocationCallOrder[0],
+		);
 		expect(showStatus).toHaveBeenLastCalledWith("Tool display: hidden");
 		expect(setToolResultImagesVisible).toHaveBeenLastCalledWith(false);
 		expect(setToolDisplayState).toHaveBeenLastCalledWith("hidden");
@@ -167,7 +169,7 @@ describe("InputController tool activity visibility", () => {
 		expect(addChild).not.toHaveBeenCalled();
 		expect(rebuildChatFromMessages).not.toHaveBeenCalled();
 		expect(clearInlineImages).toHaveBeenCalledTimes(2);
-		expect(refreshHistory).toHaveBeenCalledTimes(2);
+		expect(refreshHistoryProgressive).toHaveBeenCalledTimes(2);
 		expect(showStatus).toHaveBeenLastCalledWith("Tool display: claude");
 		expect(setToolResultImagesVisible).toHaveBeenLastCalledWith(false);
 		expect(setToolDisplayState).toHaveBeenLastCalledWith("claude");

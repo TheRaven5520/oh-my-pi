@@ -543,6 +543,12 @@ export interface Terminal {
 	 * built against older pi-tui versions keep working.
 	 */
 	readonly pendingOutputBytes?: number;
+	/**
+	 * The backlog read fresh. {@link pendingOutputBytes} may report a stale
+	 * upper bound below the render gate; pacing a stream of writes needs the
+	 * drained level.
+	 */
+	measureOutputBacklog?(): number;
 
 	/**
 	 * Whether a pseudoconsole host owns the grid this terminal writes to, so
@@ -2463,6 +2469,15 @@ export class ProcessTerminal implements Terminal {
 			return this.#pumpBacklogBound;
 		}
 		// Stream fallback: bytes queued past the high-water mark by refused writes.
+		return process.stdout.writableLength ?? 0;
+	}
+
+	measureOutputBacklog(): number {
+		const pump = this.#outputPump;
+		if (pump) {
+			this.#pumpBacklogBound = pump.pending();
+			return this.#pumpBacklogBound;
+		}
 		return process.stdout.writableLength ?? 0;
 	}
 

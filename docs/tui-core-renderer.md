@@ -84,6 +84,9 @@ previous viewport. A replay is one atomic exception: the renderer moves the
 ledger suffix that fits into leading blank viewport rows, retains the prefix as
 history remainder, prepares `remainder || finalViewport`, and performs one
 synchronous `terminal.write`. No block-at-a-time replay frames are observable.
+The progressive replay below writes history in pieces, each piece its own
+synchronized frame that ends with the screen exactly as it was, so none of
+its intermediate states is observable either.
 Ordinary renders never audit or rewrite terminal history.
 
 ### Companion watermark (personal fork)
@@ -141,6 +144,33 @@ correspondence (after a resize re-anchor, a width change, a stop/start cycle or
 an inline-image purge), a Kitty direct image placement near the screen, or a
 ledger that fits on one screen falls back to the destructive replay in the
 same frame.
+
+A transcript-wide presentation change (Ctrl+O, the thinking toggle, leaving
+wheel browsing after one of them) uses `refreshHistoryProgressive()`, because
+re-rendering and rewriting a long ledger at once froze input for seconds. The
+provider's `beginProgressiveHistoryReplay(width, rows)` renders the ledger's
+end first: whole trailing blocks covering at least a screen. The same frame
+repaints every screen row from them exactly as a complete replay would leave
+the screen, without touching scrollback; rows the change retires from the live
+region (an expanding card) land one frame earlier. The rest of the ledger is
+then rendered top-down in budgeted steps (about 8 ms, one block at a time, up
+to about 96 KiB). Each step renders the next piece while the terminal drains
+the previous one, and writes it once fewer than 32 KiB are queued: the first
+piece erases the old scrollback (ED3 only), and every piece scrolls its rows
+through the full screen into scrollback, then rewrites the screen as the last
+frame left it, inside one synchronized frame. Keys, wheel browsing and other
+frames run between steps. The tail rows the screen does not show follow the
+last piece; the ledger is aligned again once all are written.
+
+A second call cancels the owed steps and starts over in the newest
+presentation. While browsing, the browse window already renders the current
+presentation, so the replay waits until browsing ends. A frame that must push
+rows into scrollback (a history append or a taller viewport), `stop()`, and a
+native-history snapshot first write every owed row in one piece; a resize or
+a destructive reset drops them for the full rebuild. Without synchronized
+output each piece would flash, so the atomic replay stays the path there, as
+it does for a ledger shorter than the screen, native tool links, and inline
+images or scaled text.
 
 A resize invalidates viewport geometry and repaints the viewport at the new
 width and height. After a settled resize, `ResizeScrollbackMode` selects

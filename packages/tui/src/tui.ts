@@ -197,6 +197,26 @@ export interface TerminalFramePlan {
 	readonly viewport: readonly string[];
 }
 
+/** Ledger rows and their owner tags (see {@link HistoryBatch.owners}). */
+export interface OwnedHistoryRows {
+	readonly rows: readonly string[];
+	readonly owners?: readonly (object | undefined)[];
+}
+
+/**
+ * The complete ledger of a replay, rendered end first for
+ * {@link TUI.refreshHistoryProgressive}: the rows `next` returns, in order,
+ * followed by `tail` equal the `replay` batch the provider would offer.
+ */
+export interface ProgressiveHistoryReplay {
+	/** Trailing ledger rows: at least the requested count unless the ledger is shorter. */
+	readonly tail: OwnedHistoryRows;
+	/** The next rows above `tail`, top-down, rendered within about `budgetMs`; `done` once none remain. */
+	next(budgetMs: number): OwnedHistoryRows & { readonly done: boolean };
+	/** Every row was written; settle what accepting the equivalent replay batch would. */
+	complete(): void;
+}
+
 /** Produces bounded terminal frames and retires acknowledged history batches. */
 export interface TerminalFrameProvider {
 	renderFrame(viewport: ViewportSize): TerminalFramePlan;
@@ -209,6 +229,13 @@ export interface TerminalFrameProvider {
 	renderResizeFrame?(viewport: ViewportSize): readonly string[];
 	/** Re-offer finalized history after a display reset or resize replay. */
 	beginHistoryReplay?(): void;
+	/**
+	 * Start a replay that renders the ledger end first (see
+	 * {@link ProgressiveHistoryReplay}) and supersedes any pending replay.
+	 * Undefined when it cannot start now; a browsing provider then replays the
+	 * change when browsing ends.
+	 */
+	beginProgressiveHistoryReplay?(width: number, tailRows: number): ProgressiveHistoryReplay | undefined;
 	/** Force every currently eligible finalized prefix to retire before stop. */
 	beginHistoryFlush?(): void;
 	/** Release pane-local receipts after the final flush, before terminal ownership ends. */
@@ -665,6 +692,47 @@ interface PreparedLines {
 	rows: PreparedLine[];
 }
 
+/** Images and scaled glyphs can span rows: only the sequential frame writer places them. */
+function needsSequentialWriter(line: PreparedLine): boolean {
+	return line.isImage || isOsc66Line(line.line);
+}
+
+/** Owed scrollback rows rendered ahead of their write; `done` on the last piece. */
+interface BackfillPiece {
+	readonly prepared: PreparedLines;
+	readonly done: boolean;
+}
+
+/** Scrollback a progressive replay still owes; see {@link TUI.refreshHistoryProgressive}. */
+interface HistoryBackfill {
+	readonly replay: ProgressiveHistoryReplay;
+	readonly width: number;
+	readonly height: number;
+	/** The replay's tail; the leading rows not on screen are written last. */
+	readonly tail: OwnedHistoryRows;
+	/** How many tail rows the screen shows above the viewport. */
+	readonly shown: number;
+	/** Hash and owner of every row written so far, in ledger order. */
+	readonly hashes: number[];
+	readonly owners: (object | undefined)[];
+	/** Written rows for paint listeners, when any were subscribed at the start. */
+	readonly painted: string[] | undefined;
+	/** The next piece, rendered while the terminal drains the previous one. */
+	ready: BackfillPiece | undefined;
+	/** Whether native scrollback was cleared for the first piece. */
+	started: boolean;
+	timer: RenderTimer | undefined;
+}
+
+// Render budget per backfill step; the step yields to input afterwards.
+const BACKFILL_BUDGET_MS = 8;
+// A step writes at most about this many bytes, so ordinary frames queued
+// behind it reach the terminal within a few milliseconds.
+const BACKFILL_PIECE_BYTES = 96 * 1024;
+// The next piece waits until the terminal has drained the output queue to this.
+const BACKFILL_LOW_WATER_BYTES = 32 * 1024;
+const BACKFILL_RETRY_MS = 4;
+
 // Accepted rows kept for on-screen hit-testing: at least this many, and at
 // least twice the terminal height so a height grow that pulls rows back out of
 // scrollback still finds their owners.
@@ -858,6 +926,12 @@ export class TUI extends Container {
 	#inPlaceReplayRequested = false;
 	#refillIfShorter = false;
 	#inPlaceReplayBase: number | undefined;
+	// Set by refreshHistoryProgressive(): the next provider frame repaints the
+	// screen from the ledger's end and starts `#backfill`.
+	#progressiveReplayRequested = false;
+	// Native scrollback a progressive replay still owes behind an already
+	// repainted screen. While set, the ledger is not aligned.
+	#backfill: HistoryBackfill | undefined;
 	#historyBridge: TmuxHistoryBridge | undefined;
 	#historyBridgeStarting = false;
 	#nativeToolLinks: NativeToolLinks | undefined;
@@ -1567,6 +1641,8 @@ export class TUI extends Container {
 		)
 			return undefined;
 		if (owner !== undefined && !this.#frameProvider?.toggleHistoryOwner?.(owner)) return undefined;
+		// A native-history snapshot needs every owed row in scrollback.
+		this.#finishBackfill();
 		this.renderNow();
 		const epoch = this.#historyEpoch;
 		const columns = this.terminal.columns;
@@ -2748,6 +2824,19 @@ export class TUI extends Container {
 	}
 
 	stop(): void {
+		// The shell inherits native scrollback: write what a progressive replay still owes.
+		const backfill = this.#backfill;
+		if (
+			backfill !== undefined &&
+			!this.#altActive &&
+			!this.#resizeAltActive &&
+			!this.#nativeLive &&
+			this.terminal.columns === backfill.width &&
+			this.terminal.rows === backfill.height
+		) {
+			this.#finishBackfill();
+		}
+		this.#cancelBackfill();
 		this.#terminalStarted = false;
 		this.#nativeToolLinks?.stop();
 		this.#nativeToolLinks = undefined;
@@ -2886,6 +2975,7 @@ export class TUI extends Container {
 	 */
 	resetDisplay(): void {
 		if (this.#stopped) return;
+		this.#cancelBackfill();
 		this.invalidate();
 		this.#prepareForcedRender(true);
 		this.#renderRequested = false;
@@ -2910,12 +3000,49 @@ export class TUI extends Container {
 			return;
 		}
 		const provider = this.#frameProvider;
+		// Scrollback a progressive replay still owes cannot be patched in place.
+		if (this.#backfill !== undefined) {
+			this.refreshHistoryProgressive();
+			return;
+		}
 		if (!this.#ledgerAligned || this.#clearScrollbackOnNextRender || !provider?.beginHistoryReplay) {
 			this.resetDisplay();
 			return;
 		}
 		provider.beginHistoryReplay();
 		this.#inPlaceReplayRequested = true;
+		this.#prepareForcedRender(false);
+		this.#renderRequested = false;
+		this.#executeRender();
+	}
+
+	/**
+	 * Re-present committed history after a transcript-wide presentation change
+	 * (Ctrl+O, the thinking toggle) without blocking on all of it. The provider
+	 * renders the ledger's end first and this frame repaints the whole screen
+	 * from it, leaving native scrollback alone. The rest of the ledger is then
+	 * rendered and written into scrollback top-down in budgeted steps, each one
+	 * synchronized frame that ends with the unchanged screen restored, so input
+	 * and ordinary frames keep running in between. Calling again cancels the
+	 * steps still owed and starts over from the current presentation; a frame
+	 * that must push rows into scrollback (a history append, a taller viewport),
+	 * stop() and a native-history snapshot finish the owed steps first.
+	 *
+	 * Falls back to {@link refreshHistory} where the screen cannot be split
+	 * from history unseen: no synchronized output, no provider support, a
+	 * ledger shorter than the screen, a pending geometry change or destructive
+	 * reset, native tool links, or inline images and scaled text. A browsing
+	 * provider replays the change when browsing ends.
+	 */
+	refreshHistoryProgressive(): void {
+		if (this.#stopped) return;
+		if (!this.#frameProvider?.beginProgressiveHistoryReplay) {
+			this.refreshHistory();
+			return;
+		}
+		this.#cancelBackfill();
+		this.#refillIfShorter = false;
+		this.#progressiveReplayRequested = true;
 		this.#prepareForcedRender(false);
 		this.#renderRequested = false;
 		this.#executeRender();
@@ -3573,6 +3700,12 @@ export class TUI extends Container {
 		const provider = this.#frameProvider;
 		if (!provider || width <= 0 || height <= 0) return;
 		this.#debugNextWindowTop = 0;
+		const backfill = this.#backfill;
+		if (backfill !== undefined && (width !== backfill.width || height !== backfill.height)) {
+			// The owed rows were prepared for the old geometry: rebuild instead.
+			this.#cancelBackfill();
+			this.#prepareForcedRender(true);
+		}
 		let plan: TerminalFramePlan;
 		let viewport: string[];
 		for (;;) {
@@ -3601,7 +3734,25 @@ export class TUI extends Container {
 				provider.beginHistoryReplay
 			) {
 				this.#refillIfShorter = false;
-				provider.beginHistoryReplay();
+				// Owed scrollback cannot refill in place; repaint from the ledger's end again.
+				if (this.#backfill !== undefined) this.#progressiveReplayRequested = true;
+				else {
+					provider.beginHistoryReplay();
+					this.#inPlaceReplayRequested = true;
+					continue;
+				}
+			}
+			// A complete replay already re-presents everything. Rows the change
+			// retired (an expanded live card) land first; the frame after their
+			// acknowledgement starts the progressive replay.
+			if (history?.kind === "replay") this.#progressiveReplayRequested = false;
+			if (this.#progressiveReplayRequested && history === undefined) {
+				this.#progressiveReplayRequested = false;
+				if (this.#startBackfill(width, height, viewport, provider)) return;
+				// A browsing provider replays the change when browsing ends.
+				if (provider.isViewportBrowsing?.()) break;
+				// As refreshHistory.
+				provider.beginHistoryReplay?.();
 				this.#inPlaceReplayRequested = true;
 				continue;
 			}
@@ -3621,6 +3772,13 @@ export class TUI extends Container {
 			this.#clearScrollbackOnNextRender = true;
 			if (TERMINAL.imageProtocol !== ImageProtocol.Kitty) break;
 			this.#forgetTransmittedForPendingReset();
+		}
+		if (this.#backfill !== undefined) {
+			// A browse frame paints from row zero; leaving browsing restores the borrowed top.
+			const top = provider.isViewportBrowsing?.() ? 0 : (this.#browseOrigin?.top ?? this.#providerViewportTop);
+			if (this.#clearScrollbackOnNextRender) this.#cancelBackfill();
+			// Rows this frame pushes into scrollback belong below the owed ones.
+			else if (plan.history !== undefined || top + viewport.length > height) this.#finishBackfill();
 		}
 		if (this.#maybeDeferGhosttyInitialImagePaint()) return;
 		this.#emitPlanFrame(width, height, viewport, plan.history, provider);
@@ -3817,13 +3975,15 @@ export class TUI extends Container {
 			if (index < 0) return previous(row + shift);
 			return (history.rows[index] ?? viewport.rows[index - history.rows.length])!.raw;
 		};
-		// Never push stale live rows. Images and scaled glyphs can span rows,
-		// so they need the sequential writer's placement and spacer handling.
+		// Never push stale live rows.
 		for (let row = -push; row < 0; row++) {
 			if (next(row) !== previous(row + shift)) return undefined;
 		}
-		const special = (line: PreparedLine) => line.isImage || isOsc66Line(line.line);
-		if (history.rows.some(special) || viewport.rows.some(special) || this.#providerPreparedRows.some(special)) {
+		if (
+			history.rows.some(needsSequentialWriter) ||
+			viewport.rows.some(needsSequentialWriter) ||
+			this.#providerPreparedRows.some(needsSequentialWriter)
+		) {
 			return undefined;
 		}
 		let end = height;
@@ -3851,6 +4011,300 @@ export class TUI extends Container {
 			buffer += `\x1b[${row + 1};1H${this.#lineRewriteSequence(line, width, row)}`;
 		}
 		return buffer;
+	}
+
+	/**
+	 * Screen half of {@link refreshHistoryProgressive}: repaint every row from
+	 * the ledger's end exactly as a complete replay would leave the screen,
+	 * without touching native scrollback, then queue the rows above it for
+	 * {@link #backfillStep}. False, with nothing written, when this frame needs
+	 * the atomic replay instead. Each owed piece briefly scrolls rows through
+	 * the screen, so without synchronized output it would flash; the atomic
+	 * replay stays the path there.
+	 */
+	#startBackfill(width: number, height: number, viewport: string[], provider: TerminalFrameProvider): boolean {
+		this.#cancelBackfill();
+		if (
+			!this.#synchronizedOutputEnabled ||
+			!provider.beginProgressiveHistoryReplay ||
+			!this.#hasEverRendered ||
+			width !== this.#previousWidth ||
+			height !== this.#previousHeight ||
+			this.#clearScrollbackOnNextRender ||
+			this.#pendingAltExit !== "" ||
+			this.#browseOrigin !== undefined ||
+			(this.#nativeToolLinks?.ready === true && this.#inlineMouseProvider?.() === true)
+		) {
+			return false;
+		}
+		const replay = provider.beginProgressiveHistoryReplay(width, height);
+		if (replay === undefined) return false;
+		const tail = replay.tail.rows;
+		// A ledger shorter than the screen costs no more to replay at once.
+		if (tail.length < height) return false;
+		// Leading blank viewport rows give way to history, exactly as in a replay.
+		let leading = 0;
+		while (leading < viewport.length && !/\S/.test(viewport[leading]!)) leading++;
+		const prepended = Math.max(0, height - viewport.length);
+		const shown = prepended + leading;
+		const above = this.#prepareLinesArray(tail.slice(tail.length - shown), width);
+		const markers: { row: number; col: number }[] = [];
+		const live = viewport.slice(leading);
+		const prepared = this.#prepareLinesArray(live, width, this.#providerPreparedRows, live.length, markers);
+		if (above.rows.some(needsSequentialWriter) || prepared.rows.some(needsSequentialWriter)) return false;
+
+		this.#imageBudget.limitResidentImages();
+		let buffer = this.#paintBeginSequence;
+		if (TERMINAL.imageProtocol === ImageProtocol.Kitty) {
+			for (const id of this.#imageBudget.takePurgeIds()) buffer += encodeKittyDeleteImage(id);
+		} else {
+			this.#imageBudget.takePurgeIds();
+		}
+		for (const sequence of this.#imageBudget.takeTransmits()) buffer += sequence;
+		for (const sequence of this.#imageBudget.takeVirtualPlacements()) buffer += sequence;
+		const rows = [...above.rows, ...prepared.rows];
+		for (let row = 0; row < height; row++) {
+			const line = rows[row];
+			buffer += `\x1b[${row + 1};1H${line === undefined ? ERASE_LINE : this.#lineRewriteSequence(line, width, row)}`;
+		}
+		const marker = markers[0];
+		const target =
+			marker !== undefined && live.length > 0
+				? this.#targetHardwareCursorState(
+						{ row: shown + Math.min(marker.row, live.length - 1), col: marker.col },
+						height,
+					)
+				: null;
+		if (target) {
+			buffer += `\x1b[${target.row + 1};${target.col + 1}H${target.visible ? "\x1b[?25h" : "\x1b[?25l"}`;
+			this.#parkedViewportOffset = Math.max(0, target.row - shown);
+		} else {
+			buffer += `\x1b[?25l\x1b[${shown + 1};1H`;
+			this.#parkedViewportOffset = 0;
+		}
+		this.terminal.write(buffer + this.#paintEndSequence);
+		if (target) this.#recordHardwareCursorState(target);
+		else this.#recordHardwareCursorHidden();
+
+		// Bookkeeping as after a replay, except that scrollback is still owed.
+		this.#screenHistory = [];
+		this.#historyOffset = 0;
+		this.#recordScreenHistory(replay.tail.owners, tail.length, height);
+		this.#historyTail = tail.slice(-height);
+		this.#historyEpoch++;
+		this.#ledgerHashes = [];
+		this.#ledgerAligned = false;
+		this.#mirrorRows = 0;
+		this.#inPlaceReplayRequested = false;
+		this.#refillIfShorter = false;
+		this.#forceViewportRepaintOnNextRender = false;
+		this.#providerWindow = prepared.lines;
+		this.#providerPreparedRows = prepared.rows;
+		this.#providerViewportTop = shown;
+		this.#providerViewportPadTop = leading;
+		this.#previousFrameLength = prepared.lines.length;
+		this.#debugPaint = {
+			lines: prepared.lines,
+			windowTop: this.#debugNextWindowTop,
+			altScreen: false,
+			...(target === null ? {} : { cursor: { x: target.col, y: target.row, visible: target.visible } }),
+		};
+		this.#notifyPaint({
+			history: [],
+			viewport: prepared.lines,
+			reset: false,
+			alt: false,
+			columns: width,
+			rows: height,
+			viewportTop: shown,
+		});
+		this.#historyBridge?.notifyOutput();
+		const backfill: HistoryBackfill = {
+			replay,
+			width,
+			height,
+			tail: replay.tail,
+			shown,
+			hashes: [],
+			owners: [],
+			painted: this.#paintListeners.size > 0 ? [] : undefined,
+			ready: undefined,
+			started: false,
+			timer: undefined,
+		};
+		this.#backfill = backfill;
+		backfill.timer = this.#renderScheduler.scheduleRender(this.#backfillStep, 0);
+		return true;
+	}
+
+	/**
+	 * One cooperative step of a progressive replay. The next piece of owed
+	 * scrollback renders while the terminal is still draining the previous one;
+	 * it is written once the output queue has drained, then the step yields.
+	 */
+	#backfillStep = (): void => {
+		const backfill = this.#backfill;
+		if (backfill === undefined || this.#stopped) return;
+		backfill.timer = undefined;
+		if (this.#nativeLive) {
+			this.#cancelBackfill();
+			return;
+		}
+		// The next provider frame rebuilds for the new geometry.
+		if (this.terminal.columns !== backfill.width || this.terminal.rows !== backfill.height) {
+			this.requestRender();
+			return;
+		}
+		backfill.ready ??= this.#renderBackfillPiece(backfill, BACKFILL_BUDGET_MS);
+		if (this.#backfill !== backfill) return;
+		const busy =
+			this.#historyPaused ||
+			this.#altActive ||
+			this.#resizeAltActive ||
+			this.#resizeInPlaceActive ||
+			this.#resizeProbe !== undefined ||
+			this.#pendingAltExit !== "" ||
+			(this.terminal.measureOutputBacklog?.() ?? this.terminal.pendingOutputBytes ?? 0) > BACKFILL_LOW_WATER_BYTES;
+		if (!busy) this.#writeBackfillPiece(backfill);
+		if (this.#backfill === backfill) {
+			backfill.timer = this.#renderScheduler.scheduleRender(this.#backfillStep, busy ? BACKFILL_RETRY_MS : 0);
+		}
+	};
+
+	/** Write every row still owed now. */
+	#finishBackfill(): void {
+		const backfill = this.#backfill;
+		if (backfill === undefined) return;
+		backfill.timer?.cancel();
+		backfill.timer = undefined;
+		while (this.#backfill === backfill) {
+			backfill.ready ??= this.#renderBackfillPiece(backfill, Number.POSITIVE_INFINITY);
+			if (this.#backfill === backfill) this.#writeBackfillPiece(backfill);
+		}
+	}
+
+	#cancelBackfill(): void {
+		this.#backfill?.timer?.cancel();
+		this.#backfill = undefined;
+	}
+
+	/**
+	 * Render about `budgetMs` of owed ledger rows (at least one block, at most
+	 * about {@link BACKFILL_PIECE_BYTES}); the tail rows the screen does not
+	 * show follow the last piece. Images or scaled text cancel the backfill for
+	 * the sequential replay writer, the only one that places them.
+	 */
+	#renderBackfillPiece(backfill: HistoryBackfill, budgetMs: number): BackfillPiece | undefined {
+		const rows: string[] = [];
+		const started = performance.now();
+		let bytes = 0;
+		let done = false;
+		do {
+			// One block per call keeps a piece near its byte cap; finishing renders the rest at once.
+			const piece = backfill.replay.next(budgetMs === Number.POSITIVE_INFINITY ? budgetMs : 0);
+			for (let index = 0; index < piece.rows.length; index++) {
+				const row = piece.rows[index]!;
+				rows.push(row);
+				backfill.hashes.push(historyRowHash(row));
+				backfill.owners.push(piece.owners?.[index]);
+				bytes += row.length;
+			}
+			done = piece.done;
+		} while (!done && bytes < BACKFILL_PIECE_BYTES && performance.now() - started < budgetMs);
+		if (done) {
+			const tail = backfill.tail.rows;
+			for (let index = 0; index < tail.length - backfill.shown; index++) rows.push(tail[index]!);
+		}
+		const prepared = this.#prepareLinesArray(rows, backfill.width);
+		if (prepared.rows.some(needsSequentialWriter)) {
+			this.#cancelBackfill();
+			this.#prepareForcedRender(true);
+			this.requestRender();
+			return undefined;
+		}
+		return { prepared, done };
+	}
+
+	/** Push the rendered piece into native scrollback behind the unchanged screen. */
+	#writeBackfillPiece(backfill: HistoryBackfill): void {
+		const piece = backfill.ready!;
+		backfill.ready = undefined;
+		const { width, height } = backfill;
+		const prepared = piece.prepared;
+		backfill.painted?.push(...prepared.lines);
+		if (prepared.rows.length > 0 || (piece.done && !backfill.started)) {
+			const sequence = this.#backfillPieceSequence(prepared, !backfill.started, width, height);
+			this.terminal.write(sequence);
+			backfill.started = true;
+		}
+		if (piece.done) this.#completeBackfill(backfill);
+	}
+
+	/**
+	 * One synchronized frame that appends `rows` to native scrollback and puts
+	 * the screen back as the last frame left it. The rows scroll through the
+	 * full screen (terminals keep only full-screen scrolls), so the screen is
+	 * erased first and rewritten after; the first piece also erases the
+	 * superseded scrollback.
+	 */
+	#backfillPieceSequence(rows: PreparedLines, first: boolean, width: number, height: number): string {
+		let buffer = `${this.#paintBeginSequence}\x1b7`;
+		if (first) buffer += "\x1b[3J";
+		const count = rows.rows.length;
+		if (count > 0) {
+			const blankRow = classifyTerminalMultiplexer() === "tmux";
+			buffer += this.#eraseBelowRow(0, height);
+			for (let index = 0; index < count; index++) {
+				if (index > 0) buffer += "\n";
+				buffer += this.#lineRewriteSequence(rows.rows[index]!, width, Math.min(index, height - 1), -1, -1, -1, {
+					blankRow,
+				});
+			}
+			// Scroll the rows still on screen into scrollback too.
+			buffer += `\x1b[${height};1H${"\n".repeat(Math.min(count, height))}`;
+			const top = this.#providerViewportTop;
+			const lines = [...this.#historyTail.slice(this.#historyTail.length - top), ...this.#providerWindow];
+			const above = this.#prepareLinesArray(lines.slice(0, top), width).rows;
+			for (let row = 0; row < height; row++) {
+				const line = row < top ? above[row] : this.#providerPreparedRows[row - top];
+				buffer += `\x1b[${row + 1};1H${
+					line === undefined
+						? ERASE_LINE
+						: this.#lineRewriteSequence(line, width, row, -1, -1, this.#osc66SpacerGlyphWidth(lines, row))
+				}`;
+			}
+		}
+		buffer += "\x1b8";
+		if (this.#hardwareCursorState?.visible) buffer += "\x1b[?25h";
+		return buffer + this.#paintEndSequence;
+	}
+
+	/** Every owed row is in scrollback: the ledger is aligned again. */
+	#completeBackfill(backfill: HistoryBackfill): void {
+		this.#backfill = undefined;
+		const tail = backfill.tail;
+		this.#ledgerHashes = backfill.hashes;
+		for (const row of tail.rows) this.#ledgerHashes.push(historyRowHash(row));
+		this.#ledgerAligned = true;
+		const owners = backfill.owners;
+		for (let index = 0; index < tail.rows.length; index++) owners.push(tail.owners?.[index]);
+		this.#screenHistory = [];
+		this.#historyOffset = 0;
+		this.#recordScreenHistory(owners, owners.length, backfill.height);
+		backfill.replay.complete();
+		if (backfill.painted !== undefined) {
+			const shown = this.#prepareLinesArray(tail.rows.slice(tail.rows.length - backfill.shown), backfill.width);
+			this.#notifyPaint({
+				history: [...backfill.painted, ...shown.lines],
+				viewport: this.#providerWindow,
+				reset: true,
+				alt: false,
+				columns: backfill.width,
+				rows: backfill.height,
+				viewportTop: this.#providerViewportTop,
+			});
+		}
+		this.#historyBridge?.notifyOutput();
 	}
 
 	/**
@@ -4239,7 +4693,7 @@ export class TUI extends Container {
 		}
 		const mutableTop = newTop + replayViewportRows;
 		if (history !== undefined) {
-			this.#recordScreenHistory(history, height);
+			this.#recordScreenHistory(history.owners, history.rows.length, height);
 			if (acceptedRows.length > 0) {
 				const keep = Math.max(0, height - acceptedRows.length);
 				this.#historyTail =
@@ -4355,11 +4809,10 @@ export class TUI extends Container {
 		}
 	}
 
-	/** Record every accepted row's owner, including replay rows moved into the viewport. */
-	#recordScreenHistory(history: HistoryBatch, height: number): void {
-		const owners = history.owners;
+	/** Record the owners of `count` accepted rows, including replay rows moved into the viewport. */
+	#recordScreenHistory(owners: readonly (object | undefined)[] | undefined, count: number, height: number): void {
 		const tail = this.#screenHistory;
-		for (let index = 0; index < history.rows.length; index++) {
+		for (let index = 0; index < count; index++) {
 			tail.push(owners?.[index]);
 		}
 		const keep = Math.max(this.#historyLimit, height * 2);

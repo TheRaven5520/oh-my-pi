@@ -18,7 +18,7 @@ function fixture() {
 		settings,
 		hideThinkingBlock: true,
 		hasDisplayableThinkingContent: true,
-		ui: { refreshHistory: vi.fn() },
+		ui: { refreshHistoryProgressive: vi.fn() },
 	});
 	const input = new InputController(ctx);
 	ctx.toggleThinkingBlockVisibility = () => input.toggleThinkingBlockVisibility();

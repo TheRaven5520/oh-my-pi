@@ -180,6 +180,7 @@ async function createContext() {
 			requestRender,
 			resetDisplay,
 			refreshHistory: vi.fn(),
+			refreshHistoryProgressive: vi.fn(),
 			clearInlineImages,
 			addInputListener,
 			addStartListener,

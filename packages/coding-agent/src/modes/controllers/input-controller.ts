@@ -3174,9 +3174,10 @@ export class InputController {
 		this.ctx.chatContainer.setToolDisplayState(state);
 		this.ctx.syncWorkingPulse();
 		if (state !== "verbose") this.ctx.ui.clearInlineImages();
-		// Re-present retired history, retaining the editor, focus and mounted components.
+		// Re-present retired history, retaining the editor, focus and mounted
+		// components: the screen first, the rest of scrollback behind it.
 		this.ctx.chatContainer.resetStableEmission();
-		this.ctx.ui.refreshHistory();
+		this.ctx.ui.refreshHistoryProgressive();
 		this.ctx.showStatus(`Tool display: ${state}`);
 	}
 
@@ -3206,7 +3207,7 @@ export class InputController {
 		// re-renders them under the new visibility instead of replaying the
 		// captured reasoning (#10177).
 		this.ctx.chatContainer.resetStableEmission();
-		this.ctx.ui.refreshHistory();
+		this.ctx.ui.refreshHistoryProgressive();
 
 		this.ctx.showStatus(`Thinking blocks: ${this.ctx.hideThinkingBlock ? "hidden" : "visible"}`);
 	}

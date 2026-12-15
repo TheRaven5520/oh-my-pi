@@ -1058,3 +1058,80 @@ describe("TranscriptContainer viewport click spans", () => {
 		expect(transcript.getLastViewportSpans()).toEqual([]);
 	});
 });
+
+describe("TranscriptContainer progressive replay", () => {
+	/** Retired text, grouped tools, an empty block, and a streaming head with emitted stable rows. */
+	function retiredTranscript() {
+		const transcript = new TranscriptContainer();
+		const head = new AppendBlock(["s1", "s2", "partial"], ["s1", "s2"]);
+		const blocks = [
+			new Block(["prompt"], true),
+			new ToolBlock(["read", "preview"], true),
+			new ToolBlock(["grep", "match one", "match two"], true),
+			new Block(["", " "], true),
+			new Block(["answer one", "answer two", "answer three"], true),
+			new ToolBlock(["bash"], true),
+			new Block(["prompt two"], true),
+			new ToolBlock(["edit", "diff"], true),
+			head,
+		];
+		for (const block of blocks) transcript.addChild(block);
+		const flushed = transcript.peekFlushBatch(60)!;
+		transcript.acknowledgeFinalizedBatch(flushed.id);
+		const emitted = transcript.peekFinalizedBatch(60, 1)!;
+		transcript.acknowledgeFinalizedBatch(emitted.id);
+		return { transcript, head };
+	}
+
+	it("splits the ledger into a tail and top-down pieces equal to the atomic replay", () => {
+		const { transcript: reference } = retiredTranscript();
+		reference.beginReplay();
+		const replay = reference.peekReplayBatch(60)!;
+		expect(replay.rows).toContain("s1");
+		expect(replay.rows.length).toBeGreaterThan(10);
+		for (let tailRows = 0; tailRows <= replay.rows.length + 2; tailRows++) {
+			const { transcript } = retiredTranscript();
+			const cursor = transcript.beginProgressiveReplay(60, tailRows)!;
+			expect(cursor.tail.rows.length).toBeGreaterThanOrEqual(Math.min(tailRows, replay.rows.length));
+			const rows: string[] = [];
+			const owners: unknown[] = [];
+			for (;;) {
+				const piece = cursor.next(0);
+				rows.push(...piece.rows);
+				owners.push(...piece.owners);
+				if (piece.done) break;
+			}
+			rows.push(...cursor.tail.rows);
+			owners.push(...cursor.tail.owners);
+			expect(rows).toEqual([...replay.rows]);
+			expect(owners.map(owner => (owner as Block | undefined)?.render().join("|"))).toEqual(
+				(replay.owners ?? []).map(owner => (owner as Block | undefined)?.render().join("|")),
+			);
+		}
+	});
+
+	it("renders only enough trailing blocks before the first piece", () => {
+		const transcript = new TranscriptContainer();
+		const blocks = Array.from({ length: 50 }, (_, index) => new CountingBlock([`block ${index}`, `body ${index}`]));
+		for (const block of blocks) transcript.addChild(block);
+		const flushed = transcript.peekFlushBatch(60)!;
+		transcript.acknowledgeFinalizedBatch(flushed.id);
+		for (const block of blocks) block.renders = 0;
+		const cursor = transcript.beginProgressiveReplay(60, 6)!;
+		expect(cursor.tail.rows.slice(-3)).toEqual(["block 49", "body 49", ""]);
+		expect(blocks.slice(0, 45).every(block => block.renders === 0)).toBe(true);
+		expect(cursor.next(0).done).toBe(false);
+	});
+
+	it("waits while a batch is offered and supersedes a pending atomic replay", () => {
+		const transcript = new TranscriptContainer();
+		transcript.addChild(new Block(["one"], true));
+		transcript.addChild(new Block(["two"], true));
+		const offered = transcript.peekFlushBatch(60)!;
+		expect(transcript.beginProgressiveReplay(60, 1)).toBeUndefined();
+		transcript.acknowledgeFinalizedBatch(offered.id);
+		transcript.beginReplay();
+		expect(transcript.beginProgressiveReplay(60, 1)).toBeDefined();
+		expect(transcript.peekReplayBatch(60)).toBeUndefined();
+	});
+});

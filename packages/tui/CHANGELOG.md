@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 ### Added
+- `TUI.refreshHistoryProgressive()` re-presents committed history after a transcript-wide presentation change without blocking: the same frame repaints the screen from the ledger's end, then the rest of native scrollback is rewritten top-down in budgeted, synchronized pieces behind the unchanged screen while input and other frames keep running. Calling again cancels the owed pieces. Providers opt in with `TerminalFrameProvider.beginProgressiveHistoryReplay(width, tailRows)` (`ProgressiveHistoryReplay`; `Composer` implements it on `TranscriptContainer.beginProgressiveReplay`, which renders the ledger's end first); without synchronized output or provider support it falls back to `refreshHistory()`. `Terminal.measureOutputBacklog()` reads the output backlog fresh for pacing.
 - The terminal marks a reply that resumes after thinking or tools with a dim `↳` in its gutter, even when the activity is hidden. The first answer after a typed, `/skill:` or collab prompt stays unmarked.
 - `StatusLineComponent.reloadSettings(overrides?)` re-reads the host's saved status-line settings (with optional preview overrides); `overlays/fullscreen` adds `showFullscreenOverlay(ui, component, anchor?)` and `FULLSCREEN_OVERLAY_OPTIONS` for alternate-screen modals.
 - Added the optional `workingText` theme color for the Working pulse; themes that omit it use the Claude orange `#d77757`, and `dark-claude` maps it to its accent.

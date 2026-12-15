@@ -158,6 +158,21 @@ interface OwnedRows {
 	owners: (Component | undefined)[];
 }
 
+/**
+ * One replay of the committed ledger, rendered end first: `tail` holds whole
+ * trailing blocks, and `next` renders the rows above it top-down in budgeted
+ * pieces. The pieces followed by `tail` equal the atomic replay batch row for row.
+ */
+export interface TranscriptReplayCursor {
+	readonly tail: { readonly rows: readonly string[]; readonly owners: readonly (Component | undefined)[] };
+	/** Rows above `tail` after those already returned; renders at least one block, `done` once none remain. */
+	next(budgetMs: number): {
+		rows: readonly string[];
+		owners: readonly (Component | undefined)[];
+		done: boolean;
+	};
+}
+
 const MAX_LIVE_BLOCKS = 256;
 /** Grace before a pressure-blocked frontier is reported; a streaming block may legitimately hold it briefly. */
 const PINNED_FRONTIER_WARN_MS = 30_000;
@@ -1513,7 +1528,9 @@ export class TranscriptContainer extends Container {
 	 * at least one block — and reports the index actually reached, so a single
 	 * frame never renders more of a resumed ledger than it can afford (#12933).
 	 * Callers that must emit a whole prefix (replay, shutdown flush, recompose
-	 * of an already offered batch) omit it.
+	 * of an already offered batch) omit it. `previous` continues a walk an
+	 * earlier call split: the last block it emitted decides this range's first
+	 * separator.
 	 */
 	#renderRange(
 		start: number,
@@ -1521,12 +1538,12 @@ export class TranscriptContainer extends Container {
 		width: number,
 		trailingBlank: boolean,
 		budgetMs?: number,
+		previous?: Component,
 	): OwnedRows & { end: number } {
 		const rows: string[] = [];
 		const owners: (Component | undefined)[] = [];
 		const startedAt = budgetMs === undefined ? 0 : performance.now();
 		let reached = start;
-		let previous: Component | undefined;
 		for (let index = start; index < end; index++) {
 			const entry = this.#entries[index]!;
 			this.#setAllocation(entry.component, Number.MAX_SAFE_INTEGER, this.#lastFrame);
@@ -1569,15 +1586,74 @@ export class TranscriptContainer extends Container {
 
 	#renderReplay(width: number): OwnedRows {
 		const replay = this.#renderRange(0, this.#frontier, width, true);
-		const head = this.#entries[this.#frontier];
-		if (head?.mode === "appendOnly" && head.emitted > 0) {
-			this.#setAllocation(head.component, Number.MAX_SAFE_INTEGER, this.#lastFrame);
-			this.#renderEntry(head, width);
-			const emitted = this.#renderStablePrefix(head, head.emitted, width);
-			replay.rows.push(...emitted);
-			for (let row = 0; row < emitted.length; row++) replay.owners.push(head.component);
-		}
+		this.#appendEmittedHead(replay, width);
 		return replay;
+	}
+
+	/** A replay ends with the active append-only head's emitted stable prefix. */
+	#appendEmittedHead(replay: OwnedRows, width: number): void {
+		const head = this.#entries[this.#frontier];
+		if (head?.mode !== "appendOnly" || head.emitted === 0) return;
+		this.#setAllocation(head.component, Number.MAX_SAFE_INTEGER, this.#lastFrame);
+		this.#renderEntry(head, width);
+		const emitted = this.#renderStablePrefix(head, head.emitted, width);
+		replay.rows.push(...emitted);
+		for (let row = 0; row < emitted.length; row++) replay.owners.push(head.component);
+	}
+
+	/**
+	 * Start a replay of the committed ledger that renders its end first, so a
+	 * presentation change can repaint the screen before the rest of history is
+	 * rendered. `tail` covers whole blocks from the end and holds at least
+	 * `tailRows` rows unless the ledger is shorter; `next` then renders the rows
+	 * above it top-down. Supersedes a pending atomic replay. Undefined while a
+	 * batch is offered and unacknowledged. Callers must stop using the cursor
+	 * once the transcript is rebuilt or a committed block is removed.
+	 */
+	beginProgressiveReplay(width: number, tailRows: number): TranscriptReplayCursor | undefined {
+		this.#syncEntries();
+		this.#settleFinalized();
+		if (this.#offered !== undefined) return undefined;
+		this.#replayPending = false;
+		this.#replayRequested = false;
+		const frontier = this.#frontier;
+		const tail: OwnedRows = { rows: [], owners: [] };
+		this.#appendEmittedHead(tail, width);
+		// Separators only add rows, so whole block heights bound the tail from below.
+		// The tail keeps at least one visible committed block: the ledger's
+		// trailing separator depends on the last one.
+		let split = frontier;
+		let rows = tail.rows.length;
+		let visible = false;
+		while (split > 0 && (rows < tailRows || !visible)) {
+			split--;
+			const entry = this.#entries[split]!;
+			this.#setAllocation(entry.component, Number.MAX_SAFE_INTEGER, this.#lastFrame);
+			const block = this.#renderBlock(entry, width).length;
+			rows += block;
+			visible ||= block > 0;
+		}
+		const blocks = this.#renderRange(split, frontier, width, true);
+		blocks.rows.push(...tail.rows);
+		blocks.owners.push(...tail.owners);
+		// The separator above the tail's first block closes the last piece.
+		const tailFirst = blocks.owners.find(owner => owner !== undefined);
+		let position = 0;
+		let previous: Component | undefined;
+		return {
+			tail: blocks,
+			next: budgetMs => {
+				const piece = this.#renderRange(position, split, width, false, budgetMs, previous);
+				position = piece.end;
+				previous = piece.owners.findLast(owner => owner !== undefined) ?? previous;
+				const done = position >= split;
+				if (done && previous !== undefined && tailFirst !== undefined && separatorRows(previous, tailFirst)) {
+					piece.rows.push("");
+					piece.owners.push(undefined);
+				}
+				return { rows: piece.rows, owners: piece.owners, done };
+			},
+		};
 	}
 
 	#completeFullyEmittedHeads(width: number): void {
