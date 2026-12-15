@@ -145,14 +145,19 @@ an inline-image purge), a Kitty direct image placement near the screen, or a
 ledger that fits on one screen falls back to the destructive replay in the
 same frame.
 
-The same copies replace the blank rows a provider adds only to keep the input
-on the bottom row (`TerminalFramePlan.fillTop`; the composer pins the input
-after rows retired while an ask panel was open). Instead of a band of blank
-rows above a short live region, the screen shows the end of history: rows the
-screen's history and this frame's append don't cover are inserted at the top
-(IL) as copies of scrollback's last rows and tracked as mirror rows. This needs
-the last frame's geometry, an aligned ledger, no browsing or owed backfill, and
-enough recorded history rows; otherwise the blank padding stays.
+Once history has scrolled off the top, the input stays on the bottom row: a
+live region that gets shorter (turn chrome such as the agent list or todo
+panel going away, a running block finishing short) or a provider's pin
+padding (`TerminalFramePlan.fillTop`; the composer pins the input after rows
+retired while an ask panel was open) never leaves a band of blank rows. The
+rows the screen's history and this frame's append don't cover are inserted at
+the top (IL) as copies of scrollback's last rows and tracked as mirror rows.
+This needs the last frame's geometry, an aligned ledger, no browsing or owed
+backfill, and enough recorded history rows. When a resize lost the record of
+scrollback (`#ledgerAligned` false, e.g. after a height-only grow under tmux),
+the first frame with a gap requests one progressive replay for that geometry
+(`#realignEpoch`, synchronized output only); it realigns the ledger, after
+which gaps fill as above.
 
 A transcript-wide presentation change (Ctrl+O, the thinking toggle, leaving
 wheel browsing after one of them) uses `refreshHistoryProgressive()`, because

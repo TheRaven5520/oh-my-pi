@@ -998,6 +998,9 @@ export class TUI extends Container {
 	// Geometry epoch: bumped on every resize transaction entry, so each CSI 6n
 	// request records the geometry it was parked under.
 	#geometryEpoch = 0;
+	// Geometry epoch whose lost scrollback record already got its one
+	// realigning progressive replay (see the gap refill in #emitPlanFrame).
+	#realignEpoch = -1;
 	// CPR attribution: each request parks a distinct column (CHA) before its
 	// CSI 6n; the terminal processes requests serially, so every reply carries
 	// its own request's column. That makes attribution exact even when replies
@@ -4500,15 +4503,16 @@ export class TUI extends Container {
 				}
 			}
 		}
-		// Pin padding (TerminalFramePlan.fillTop) gives way to history: the input
-		// stays on the bottom row with the end of history above it, not a band of
-		// blank rows. When the screen's history rows plus this append don't
-		// reach the padding's depth, the missing rows are inserted at the top as
-		// copies of native scrollback's last rows; #mirrorRows deletes them
+		// The input stays on the bottom row with the end of history above it,
+		// never a band of blank rows: neither the provider's pin padding
+		// (TerminalFramePlan.fillTop) nor the gap a shrinking live region leaves
+		// below the content once history has scrolled off the top. Rows the
+		// screen's history plus this append don't cover are inserted at the top
+		// as copies of native scrollback's last rows; #mirrorRows deletes them
 		// before any later push, so scrollback never holds them twice.
 		let refillPrefix = "";
+		const pad = fillTop > 0 && fillTop < viewport.length && viewport.slice(0, fillTop).every(row => !/\S/.test(row)) ? fillTop : 0;
 		if (
-			fillTop > 0 &&
 			history?.kind !== "replay" &&
 			restorePrefix === "" &&
 			this.#browseOrigin === undefined &&
@@ -4520,14 +4524,13 @@ export class TUI extends Container {
 			this.#hasEverRendered &&
 			width === this.#previousWidth &&
 			height === this.#previousHeight &&
-			viewport.length === height &&
-			fillTop < viewport.length &&
-			viewport.slice(0, fillTop).every(row => !/\S/.test(row))
+			viewport.length - pad > 0 &&
+			viewport.length <= height
 		) {
 			const top = Math.min(this.#providerViewportTop, height - 1);
-			const insert = Math.max(0, fillTop - top - historyRows.length);
+			const insert = Math.max(0, height - (viewport.length - pad) - top - historyRows.length);
 			const tail = this.#historyTail;
-			if (tail.length >= top + insert && this.#mirrorRows <= top) {
+			if ((pad > 0 || insert > 0) && tail.length >= top + insert && this.#mirrorRows <= top) {
 				if (insert > 0) {
 					const copies = this.#prepareLinesArray(tail.slice(tail.length - top - insert, tail.length - top), width);
 					refillPrefix = `\x1b[1;1H\x1b[${insert}L`;
@@ -4537,9 +4540,33 @@ export class TUI extends Container {
 					this.#providerViewportTop = top + insert;
 					this.#mirrorRows += insert;
 				}
-				viewport = viewport.slice(fillTop);
-				viewportPadTop = fillTop;
+				if (pad > 0) {
+					viewport = viewport.slice(pad);
+					viewportPadTop = pad;
+				}
 			}
+		} else if (
+			history === undefined &&
+			!this.#ledgerAligned &&
+			this.#realignEpoch !== this.#geometryEpoch &&
+			this.#hasEverRendered &&
+			width === this.#previousWidth &&
+			height === this.#previousHeight &&
+			this.#backfill === undefined &&
+			this.#synchronizedOutputEnabled &&
+			!this.#clearScrollbackOnNextRender &&
+			this.#browseOrigin === undefined &&
+			!provider?.isViewportBrowsing?.() &&
+			provider?.beginProgressiveHistoryReplay !== undefined &&
+			height - (viewport.length - pad) - Math.min(this.#providerViewportTop, height - 1) > 0
+		) {
+			// The record of scrollback is lost (a resize re-anchored it), so a gap
+			// can't be refilled from it. Repaint from the ledger's end once for
+			// this geometry; the replay rewrites scrollback behind the screen and
+			// realigns the ledger, after which gaps refill as above.
+			this.#realignEpoch = this.#geometryEpoch;
+			this.#progressiveReplayRequested = true;
+			this.requestRender();
 		}
 		// History first: it reuses the previous viewport's rows by content, and
 		// the viewport pass replaces that memo with its own rows.
