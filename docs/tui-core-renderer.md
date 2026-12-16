@@ -156,8 +156,10 @@ This needs the last frame's geometry, an aligned ledger, no browsing or owed
 backfill, and enough recorded history rows. When a resize lost the record of
 scrollback (`#ledgerAligned` false, e.g. after a height-only grow under tmux),
 the first frame with a gap requests one progressive replay for that geometry
-(`#realignEpoch`, synchronized output only); it realigns the ledger, after
-which gaps fill as above.
+(`#realignEpoch`, synchronized output and the `rebuild` resize policy only,
+since the replay's first piece erases native scrollback); it realigns the
+ledger, after which gaps fill as above. Under `preserve` and `append` the gap
+stays until the ledger realigns some other way.
 
 A transcript-wide presentation change (Ctrl+O, the thinking toggle, leaving
 wheel browsing after one of them) uses `refreshHistoryProgressive()`, because

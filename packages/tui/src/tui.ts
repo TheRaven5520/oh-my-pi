@@ -4554,6 +4554,9 @@ export class TUI extends Container {
 			height === this.#previousHeight &&
 			this.#backfill === undefined &&
 			this.#synchronizedOutputEnabled &&
+			// The replay's first piece erases native scrollback (ED3), which only
+			// the rebuild policy permits; preserve and append keep the shell's.
+			this.#resizeScrollbackMode === "rebuild" &&
 			!this.#clearScrollbackOnNextRender &&
 			this.#browseOrigin === undefined &&
 			!provider?.isViewportBrowsing?.() &&
@@ -4561,9 +4564,10 @@ export class TUI extends Container {
 			height - (viewport.length - pad) - Math.min(this.#providerViewportTop, height - 1) > 0
 		) {
 			// The record of scrollback is lost (a resize re-anchored it), so a gap
-			// can't be refilled from it. Repaint from the ledger's end once for
-			// this geometry; the replay rewrites scrollback behind the screen and
-			// realigns the ledger, after which gaps refill as above.
+			// can't be refilled from it. Under the rebuild policy, repaint from the
+			// ledger's end once for this geometry; the replay rewrites scrollback
+			// behind the screen and realigns the ledger, after which gaps refill
+			// as above.
 			this.#realignEpoch = this.#geometryEpoch;
 			this.#progressiveReplayRequested = true;
 			this.requestRender();

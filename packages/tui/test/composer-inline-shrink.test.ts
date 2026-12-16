@@ -35,8 +35,12 @@ interface Harness {
 	editor: Container;
 }
 
-function makeHarness(columns = COLUMNS, rows = ROWS, transcriptRows = TRANSCRIPT_ROWS): Harness {
-	const terminal = new VirtualTerminal(columns, rows);
+function makeHarness(
+	columns = COLUMNS,
+	rows = ROWS,
+	transcriptRows = TRANSCRIPT_ROWS,
+	terminal = new VirtualTerminal(columns, rows),
+): Harness {
 	const scheduler = new VirtualRenderScheduler();
 	const composer = new Composer({
 		terminal,
@@ -232,39 +236,51 @@ describe("composer inline shrink (#11007)", () => {
 		h.composer.stop();
 	});
 
-	it("fills a gap left after a multiplexer height grow, once the ledger is realigned", async () => {
-		const previousTmux = Bun.env.TMUX;
-		const previousSync = Bun.env.PI_TUI_SYNC_OUTPUT;
-		Bun.env.TMUX = "/tmp/tmux-1000/default,1,0";
-		// The realigning replay writes scrollback in synchronized pieces.
-		Bun.env.PI_TUI_SYNC_OUTPUT = "1";
-		try {
-			const h = makeHarness(COLUMNS, ROWS - 10);
-			await h.scheduler.settle(h.terminal);
-			// A height-only grow under tmux keeps scrollback but forgets its record of it.
-			h.terminal.resize(COLUMNS, ROWS);
-			await h.scheduler.advance(h.terminal, 1000);
-			h.widget.retireDisplacedTranscript = true;
-			h.widget.rows = 24;
-			h.composer.ui.requestRender();
-			await h.scheduler.settle(h.terminal);
-			h.widget.rows = 0;
-			h.widget.retireDisplacedTranscript = false;
-			h.composer.ui.requestRender();
-			await h.scheduler.settle(h.terminal, 2000);
-			expectHistoryAbovePinnedEditor(h);
-			// An ordinary repaint afterwards keeps it filled.
-			h.composer.ui.requestRender();
-			await h.scheduler.settle(h.terminal);
-			expectHistoryAbovePinnedEditor(h);
-			h.composer.stop();
-		} finally {
-			if (previousTmux === undefined) delete Bun.env.TMUX;
-			else Bun.env.TMUX = previousTmux;
-			if (previousSync === undefined) delete Bun.env.PI_TUI_SYNC_OUTPUT;
-			else Bun.env.PI_TUI_SYNC_OUTPUT = previousSync;
-		}
-	});
+	for (const mode of ["rebuild", "preserve"] as const) {
+		it(`after a multiplexer height grow, ${mode === "rebuild" ? "realigns once and fills the gap" : "never erases the shell's scrollback"} (${mode})`, async () => {
+			const previousTmux = Bun.env.TMUX;
+			const previousSync = Bun.env.PI_TUI_SYNC_OUTPUT;
+			Bun.env.TMUX = "/tmp/tmux-1000/default,1,0";
+			// The realigning replay writes scrollback in synchronized pieces.
+			Bun.env.PI_TUI_SYNC_OUTPUT = "1";
+			try {
+				const terminal = new VirtualTerminal(COLUMNS, ROWS - 10);
+				// Shell output from before omp started, already scrolled into history.
+				terminal.write(`SHELL SENTINEL\r\n${"\r\n".repeat(ROWS)}`);
+				const h = makeHarness(COLUMNS, ROWS - 10, TRANSCRIPT_ROWS, terminal);
+				h.composer.ui.setResizeScrollback(mode);
+				await h.scheduler.settle(h.terminal);
+				// A height-only grow under tmux keeps scrollback but forgets its record of it.
+				h.terminal.resize(COLUMNS, ROWS);
+				await h.scheduler.advance(h.terminal, 1000);
+				h.widget.retireDisplacedTranscript = true;
+				h.widget.rows = 24;
+				h.composer.ui.requestRender();
+				await h.scheduler.settle(h.terminal);
+				h.widget.rows = 0;
+				h.widget.retireDisplacedTranscript = false;
+				h.composer.ui.requestRender();
+				await h.scheduler.settle(h.terminal, 2000);
+				const sentinel = () => h.terminal.getScrollBuffer().some(row => row.includes("SHELL SENTINEL"));
+				if (mode === "rebuild") {
+					expectHistoryAbovePinnedEditor(h);
+					// An ordinary repaint afterwards keeps it filled.
+					h.composer.ui.requestRender();
+					await h.scheduler.settle(h.terminal);
+					expectHistoryAbovePinnedEditor(h);
+				} else {
+					expect(sentinel()).toBe(true);
+					expect(h.terminal.getViewport().findIndex(row => row.includes("EDITOR"))).toBe(ROWS - 1);
+				}
+				h.composer.stop();
+			} finally {
+				if (previousTmux === undefined) delete Bun.env.TMUX;
+				else Bun.env.TMUX = previousTmux;
+				if (previousSync === undefined) delete Bun.env.PI_TUI_SYNC_OUTPUT;
+				else Bun.env.PI_TUI_SYNC_OUTPUT = previousSync;
+			}
+		});
+	}
 
 	it("retires transcript rows contiguously with no duplication or gaps across the grow/shrink cycle", async () => {
 		const h = makeHarness();
