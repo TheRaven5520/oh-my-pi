@@ -72,7 +72,7 @@ Full-screen agent transcript, copy, and rewind viewers use the same `Ctrl+O` cyc
 
 ## Thinking visibility
 
-`Ctrl+T` shows or hides thinking already received in the current transcript, including reasoning before and between tool calls and rows in terminal scrollback. Showing it in a native terminal also opens retained thinking sections; individual sections can still be folded afterward. Hiding thinking does not discard it, and toggling preserves the editor draft.
+`Ctrl+T` shows or hides thinking already received in the current transcript, including reasoning before and between tool calls and rows in terminal scrollback. Showing it in a native terminal also opens retained thinking sections; individual sections can still be folded afterward. Hiding thinking does not discard it, and toggling preserves the editor draft. While thinking is hidden, the `Thinking` pulse shows the last three lines of the thought being streamed under it, updating line by line; they disappear as soon as the model moves on to a tool call or its reply, and never reach scrollback.
 
 `/thinking on` and `/thinking off` explicitly select visibility; `/thinking` without an argument toggles it, like `Ctrl+T`. `/time on`, `/time off`, and bare `/time` independently control transcript timestamps.
 

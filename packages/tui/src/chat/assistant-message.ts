@@ -5,6 +5,7 @@ import { ImageProtocol, TERMINAL } from "../terminal-capabilities";
 import type { Markdown, MarkdownTheme } from "../components/markdown";
 import { Spacer } from "../components/spacer";
 import { Text } from "../components/text";
+import { ThinkingPreviewComponent } from "./thinking-preview";
 import { formatDuration, formatNumber } from "@oh-my-pi/pi-utils";
 import chalk from "@oh-my-pi/pi-utils/chalk";
 import { LRUCache } from "@oh-my-pi/pi-utils/lru";
@@ -350,6 +351,8 @@ export class AssistantMessageComponent extends Container {
 	/** Live "thinking" pulse shown in place of a hidden thinking block while it
 	 *  streams; undefined when not animating. Driven by {@link #thinkingDotsTimer}. */
 	#thinkingDots: Text | undefined;
+	/** The latest lines of the hidden thought, under {@link #thinkingDots} while it streams. */
+	#thinkingPreview: ThinkingPreviewComponent | undefined;
 	#thinkingDotsTimer: NodeJS.Timeout | undefined;
 	#thinkingDotsFrame = 0;
 	/** Previous cumulative provider token count + timestamp, for deriving this
@@ -709,6 +712,13 @@ export class AssistantMessageComponent extends Container {
 	 */
 	isStreamingProse(): boolean {
 		return this.#displayedMessage !== undefined && this.#streamingTail(this.#displayedMessage) !== undefined;
+	}
+
+	/** Display text of the thought streaming now, for the hidden-thinking preview. */
+	#hiddenThinkingText(message: AssistantMessage): string {
+		const index = this.#thinkingTailIndex(message);
+		const block = index === undefined ? undefined : message.content[index];
+		return block?.type === "thinking" ? resolveThinkingDisplay(block, this.#proseOnlyThinking).text : "";
 	}
 
 	#thinkingDotsLabel(): string {
@@ -1655,7 +1665,8 @@ export class AssistantMessageComponent extends Container {
 			}
 		}
 		if (this.#thinkingDots) {
-			if (this.#thinkingDots.setText(this.#thinkingDotsLabel())) {
+			const preview = this.#thinkingPreview?.setText(this.#hiddenThinkingText(message)) ?? false;
+			if (this.#thinkingDots.setText(this.#thinkingDotsLabel()) || preview) {
 				this.#onImageUpdate?.();
 			}
 		}
@@ -1718,6 +1729,7 @@ export class AssistantMessageComponent extends Container {
 		this.#thinkingExtensions.clear();
 		this.#emergencyText = undefined;
 		this.#thinkingDots = undefined;
+		this.#thinkingPreview = undefined;
 		this.#hasTruncatableError = false;
 		// Prose children take the cached prose theme, so record the base it was
 		// derived from: a stale one must still trigger the next invalidate's rebuild.
@@ -1821,6 +1833,9 @@ export class AssistantMessageComponent extends Container {
 			if (hasVisibleContent) this.#contentContainer.addChild(new Spacer(1));
 			this.#thinkingDots = new Text(this.#thinkingDotsLabel(), 0, 0);
 			this.#contentContainer.addChild(this.#thinkingDots);
+			this.#thinkingPreview = new ThinkingPreviewComponent();
+			this.#thinkingPreview.setText(this.#hiddenThinkingText(message));
+			this.#contentContainer.addChild(this.#thinkingPreview);
 			this.#startThinkingAnimation();
 		} else {
 			this.#stopThinkingAnimation();

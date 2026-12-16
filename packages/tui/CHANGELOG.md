@@ -1,6 +1,8 @@
 # Changelog
 
 ## [Unreleased]
+### Added
+- `chat/thinking-preview` adds `ThinkingPreviewComponent`: `AssistantMessageComponent` with hidden thinking shows the last three wrapped rows of the streaming thought under the Thinking pulse and drops them when the thought ends.
 ### Fixed
 - The input no longer drifts up above a band of blank rows once history has scrolled off the top: when the live region gets shorter (turn chrome such as the agent list or todo panel going away, a running block finishing short, or rows retired while an ask panel was open), the screen shows the end of history above the input instead. The renderer inserts copies of scrollback's last rows at the top and tracks them as mirror rows, so they are deleted, never pushed, and scrollback never holds them twice. `TerminalFramePlan.fillTop` marks a provider's pin padding as fillable. After a resize that lost the renderer's record of scrollback (for example a height-only grow under tmux), the first frame with a gap runs one progressive replay for that geometry to realign it; only under the `rebuild` resize policy, because that replay erases native scrollback, so `preserve` and `append` keep the shell's history.
 - The loop status segment spaces its time left like every other duration (`1m 30s left`, `2h 5m left`).
