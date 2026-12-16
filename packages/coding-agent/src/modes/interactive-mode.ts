@@ -8509,9 +8509,10 @@ export class InteractiveMode implements InteractiveModeContext {
 	/**
 	 * While a turn runs with tool activity hidden and the model is not visibly
 	 * producing thinking or reply text, show the running call as its `claude`
-	 * card, else the orange Working pulse, so a hidden turn always reads as
-	 * Thinking, a tool, or Working. Idempotent; called after agent events and
-	 * display-state changes.
+	 * card; between calls (waiting for the model, a call just ended), the run's
+	 * newest card stays, as claude mode shows it last. The orange Working pulse
+	 * is left only for a run with no tool card yet. Idempotent; called after
+	 * agent events and display-state changes.
 	 */
 	syncWorkingPulse(): void {
 		const show =
@@ -8519,9 +8520,15 @@ export class InteractiveMode implements InteractiveModeContext {
 			this.viewSession.isStreaming &&
 			!this.streamingComponent?.isStreamingProse();
 		const call = show ? this.#runningToolCall() : undefined;
-		const pending = call ? this.pendingTools.get(call.id) : undefined;
-		// A card the transcript already shows (an answered `ask`) keeps the pulse.
-		const card = isShownToolCard(pending) && !pending.isToolActivityShown() ? pending : undefined;
+		const pending = call ? this.pendingTools.get(call.id) : (show ? this.#eventController.latestToolCard() : undefined);
+		// A card the transcript already shows (an answered `ask`) keeps the pulse,
+		// as does a finished card with nothing to draw (a skipped wait).
+		const card =
+			isShownToolCard(pending) &&
+			!pending.isToolActivityShown() &&
+			(call !== undefined || pending.renderShown(Math.max(1, this.ui.terminal.columns)).length > 0)
+				? pending
+				: undefined;
 		if (card) {
 			this.#workingPulse?.dispose();
 			this.#workingPulse = undefined;

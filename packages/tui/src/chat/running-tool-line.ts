@@ -5,11 +5,12 @@ import { isNativeRendering } from "../native/state";
 import type { Component, TUI } from "../tui";
 
 /**
- * Takes the Working pulse's place while a tool runs with tool activity hidden
- * (Ctrl+O `hidden`): the running call drawn exactly as the `claude` state draws
- * its card, head row plus `└─` output rows. The card's spinner and clock move
- * on their own, so it repaints at the spinner's cadence. The owner disposes it
- * when the call ends, so nothing is left in the transcript.
+ * Takes the Working pulse's place while a turn runs with tool activity hidden
+ * (Ctrl+O `hidden`): the running call, or between calls the run's newest
+ * call, drawn exactly as the `claude` state draws its card, head row plus
+ * `└─` output rows. The card's spinner and clock move on their own, so it
+ * repaints at the spinner's cadence. The owner disposes it when the run ends
+ * or the model streams visible thinking, so nothing is left in the transcript.
  */
 export class RunningToolLineComponent implements Component {
 	#ui: TUI;

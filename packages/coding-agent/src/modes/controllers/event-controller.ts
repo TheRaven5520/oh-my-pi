@@ -193,6 +193,21 @@ export class EventController {
 	#readToolCallArgs = new Map<string, Record<string, unknown>>();
 	#readToolCallAssistantComponents = new Map<string, AssistantMessageComponent>();
 	#toolTimelineComponents = new Map<string, Component>();
+	/**
+	 * The run's newest tool card: the timeline card that sits lowest in the
+	 * transcript, the one claude mode shows last. Hidden mode keeps showing it
+	 * between calls instead of a bare Working pulse. Undefined once the run
+	 * ends (the timeline is cleared).
+	 */
+	latestToolCard(): Component | undefined {
+		if (this.#toolTimelineComponents.size === 0) return undefined;
+		const cards = new Set(this.#toolTimelineComponents.values());
+		const children = this.ctx.chatContainer.children;
+		for (let index = children.length - 1; index >= 0; index--) {
+			if (cards.has(children[index]!)) return children[index];
+		}
+		return undefined;
+	}
 	// Stable identity for a streamed tool call while its assistant message is
 	// live: maps the tool-call block's position in the streaming message to the
 	// id last seen at that position. A streamed id can CHANGE across cumulative
