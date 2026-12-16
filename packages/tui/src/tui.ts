@@ -242,6 +242,15 @@ export interface TerminalFrameProvider {
 	 * change when browsing ends.
 	 */
 	beginProgressiveHistoryReplay?(width: number, tailRows: number): ProgressiveHistoryReplay | undefined;
+	/**
+	 * The last `rows` rows of committed history (excluding an offered,
+	 * unacknowledged batch) as a replay would present them now; fewer when
+	 * the ledger is shorter. Fills rows above a viewport that no longer
+	 * reaches the top of the screen. Without it the TUI falls back to the rows
+	 * it recorded writing, which only a known screen-to-scrollback
+	 * correspondence can use.
+	 */
+	historyTail?(width: number, rows: number): OwnedHistoryRows | undefined;
 	/** Force every currently eligible finalized prefix to retire before stop. */
 	beginHistoryFlush?(): void;
 	/** Release pane-local receipts after the final flush, before terminal ownership ends. */
@@ -998,9 +1007,6 @@ export class TUI extends Container {
 	// Geometry epoch: bumped on every resize transaction entry, so each CSI 6n
 	// request records the geometry it was parked under.
 	#geometryEpoch = 0;
-	// Geometry epoch whose lost scrollback record already got its one
-	// realigning progressive replay (see the gap refill in #emitPlanFrame).
-	#realignEpoch = -1;
 	// CPR attribution: each request parks a distinct column (CHA) before its
 	// CSI 6n; the terminal processes requests serially, so every reply carries
 	// its own request's column. That makes attribution exact even when replies
@@ -4341,6 +4347,9 @@ export class TUI extends Container {
 			});
 		}
 		this.#historyBridge?.notifyOutput();
+		// A viewport that got shorter while scrollback was owed left a gap the
+		// frame could not fill then.
+		if (this.#providerViewportTop + this.#providerWindow.length < backfill.height) this.requestRender();
 	}
 
 	/**
@@ -4503,74 +4512,81 @@ export class TUI extends Container {
 				}
 			}
 		}
-		// The input stays on the bottom row with the end of history above it,
-		// never a band of blank rows: neither the provider's pin padding
-		// (TerminalFramePlan.fillTop) nor the gap a shrinking live region leaves
-		// below the content once history has scrolled off the top. Rows the
-		// screen's history plus this append don't cover are inserted at the top
-		// as copies of native scrollback's last rows; #mirrorRows deletes them
-		// before any later push, so scrollback never holds them twice.
+		// Once history reaches above the screen top, the screen shows the last
+		// rows of (committed history ++ this frame's append ++ viewport) with the
+		// input on the bottom row: never a band of blank rows, whether from the
+		// provider's pin padding (TerminalFramePlan.fillTop) or from a live region
+		// that got shorter. Rows above the viewport come from the provider's
+		// rendering of its ledger (`historyTail`), not from a record of what was
+		// written, so the fill holds whether or not the TUI still knows how
+		// scrollback lines up with the ledger. Rows inserted at the top repeat
+		// scrollback's last rows: #mirrorRows deletes them (DL) before any later
+		// push, so scrollback never holds a row twice.
 		let refillPrefix = "";
-		const pad = fillTop > 0 && fillTop < viewport.length && viewport.slice(0, fillTop).every(row => !/\S/.test(row)) ? fillTop : 0;
+		const pad =
+			fillTop > 0 && fillTop < viewport.length && viewport.slice(0, fillTop).every(row => !/\S/.test(row))
+				? fillTop
+				: 0;
 		if (
 			history?.kind !== "replay" &&
 			restorePrefix === "" &&
 			this.#browseOrigin === undefined &&
 			!provider?.isViewportBrowsing?.() &&
-			this.#backfill === undefined &&
 			!this.#clearScrollbackOnNextRender &&
 			!this.#refillIfShorter &&
-			this.#ledgerAligned &&
 			this.#hasEverRendered &&
-			width === this.#previousWidth &&
-			height === this.#previousHeight &&
-			viewport.length - pad > 0 &&
-			viewport.length <= height
+			viewport.length - pad > 0
 		) {
 			const top = Math.min(this.#providerViewportTop, height - 1);
 			const insert = Math.max(0, height - (viewport.length - pad) - top - historyRows.length);
-			const tail = this.#historyTail;
-			if ((pad > 0 || insert > 0) && tail.length >= top + insert && this.#mirrorRows <= top) {
+			if (this.#backfill !== undefined || width !== this.#previousWidth || height !== this.#previousHeight) {
+				// Owed scrollback or a re-anchored screen: the next settled frame
+				// fills (#completeBackfill renders again for owed scrollback).
+				if (insert > 0 && this.#backfill === undefined) this.requestRender();
+			} else {
+				let fill = 0;
 				if (insert > 0) {
-					const copies = this.#prepareLinesArray(tail.slice(tail.length - top - insert, tail.length - top), width);
-					refillPrefix = `\x1b[1;1H\x1b[${insert}L`;
-					for (let row = 0; row < insert; row++) {
-						refillPrefix += `\x1b[${row + 1};1H${this.#lineRewriteSequence(copies.rows[row]!, width, row, -1, -1, this.#osc66SpacerGlyphWidth(copies.lines, row))}`;
+					const want = top + insert;
+					const source =
+						provider?.historyTail?.(width, want) ??
+						(this.#ledgerAligned ? { rows: this.#historyTail, owners: undefined } : undefined);
+					const available = source === undefined ? 0 : Math.min(want, source.rows.length);
+					fill = Math.max(0, Math.min(insert, available - top));
+					if (fill > 0) {
+						const from = source!.rows.length - top - fill;
+						const target = source!.rows.slice(from, from + top + fill).map((line, index) => {
+							const owner = source!.owners?.[from + index];
+							return toolLinks && owner && provider?.isHistoryTool?.(owner)
+								? toolLinks.decorate(line, owner)
+								: line;
+						});
+						// Rows already on screen move down by `fill`; rewrite only those
+						// whose recorded text differs from the ledger's.
+						const recorded = this.#historyTail.slice(-top);
+						const shift = top - recorded.length;
+						const copies = this.#prepareLinesArray(target, width);
+						refillPrefix = `\x1b[1;1H\x1b[${fill}L`;
+						for (let row = 0; row < target.length; row++) {
+							const before = row - fill - shift;
+							if (row >= fill && before >= 0 && recorded[before] === target[row]) continue;
+							refillPrefix += `\x1b[${row + 1};1H${this.#lineRewriteSequence(copies.rows[row]!, width, row, -1, -1, this.#osc66SpacerGlyphWidth(copies.lines, row))}`;
+						}
+						this.#historyTail = [
+							...this.#historyTail.slice(0, Math.max(0, this.#historyTail.length - top)),
+							...target,
+						].slice(-height);
+						this.#providerViewportTop = top + fill;
+						this.#mirrorRows = Math.min(this.#mirrorRows, top) + fill;
 					}
-					this.#providerViewportTop = top + insert;
-					this.#mirrorRows += insert;
-				}
-				if (pad > 0) {
-					viewport = viewport.slice(pad);
-					viewportPadTop = pad;
 				}
 			}
-		} else if (
-			history === undefined &&
-			!this.#ledgerAligned &&
-			this.#realignEpoch !== this.#geometryEpoch &&
-			this.#hasEverRendered &&
-			width === this.#previousWidth &&
-			height === this.#previousHeight &&
-			this.#backfill === undefined &&
-			this.#synchronizedOutputEnabled &&
-			// The replay's first piece erases native scrollback (ED3), which only
-			// the rebuild policy permits; preserve and append keep the shell's.
-			this.#resizeScrollbackMode === "rebuild" &&
-			!this.#clearScrollbackOnNextRender &&
-			this.#browseOrigin === undefined &&
-			!provider?.isViewportBrowsing?.() &&
-			provider?.beginProgressiveHistoryReplay !== undefined &&
-			height - (viewport.length - pad) - Math.min(this.#providerViewportTop, height - 1) > 0
-		) {
-			// The record of scrollback is lost (a resize re-anchored it), so a gap
-			// can't be refilled from it. Under the rebuild policy, repaint from the
-			// ledger's end once for this geometry; the replay rewrites scrollback
-			// behind the screen and realigns the ledger, after which gaps refill
-			// as above.
-			this.#realignEpoch = this.#geometryEpoch;
-			this.#progressiveReplayRequested = true;
-			this.requestRender();
+			// Pin padding is blank only to keep the input on the bottom row; it
+			// never paints over history. Rows the ledger can't cover (it is all on
+			// screen already) leave the viewport directly below history instead.
+			if (pad > 0) {
+				viewport = viewport.slice(pad);
+				viewportPadTop = pad;
+			}
 		}
 		// History first: it reuses the previous viewport's rows by content, and
 		// the viewport pass replaces that memo with its own rows.

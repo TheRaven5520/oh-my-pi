@@ -10,6 +10,7 @@ import {
 	type Component,
 	Container,
 	type HistoryBatch,
+	type OwnedHistoryRows,
 	type ProgressiveHistoryReplay,
 	type ResizeScrollbackMode,
 	type TerminalFramePlan,
@@ -1016,6 +1017,27 @@ export class Composer implements TerminalFrameProvider, NativeSurfaceProvider {
 			complete: () => {
 				if (headerRows.length > 0) this.#retiredHeaderRows = headerRows;
 			},
+		};
+	}
+
+	/**
+	 * The last `rows` rows of committed history (a retired header, then the
+	 * transcript ledger) as a replay would present them now, for the TUI's gap
+	 * fill. About one screen of rendering; changes no retirement state.
+	 */
+	historyTail(width: number, rows: number): OwnedHistoryRows | undefined {
+		if (!this.#started || this.#stopped || !this.#runtimeMounted || this.#browsing) return undefined;
+		const transcript = this.#runtimeChildren.find(root => root instanceof TranscriptContainer);
+		if (!(transcript instanceof TranscriptContainer)) return undefined;
+		const tail = transcript.ledgerTail(width, rows);
+		if (tail.rows.length >= rows || !this.#headerRetired || (this.#retiredHeaderRows?.length ?? 0) === 0) {
+			return tail;
+		}
+		const recomposed = this.#header.render(width);
+		const headerRows = recomposed.length > 0 ? [...recomposed, ""] : this.#reflowRetiredHeader(width, 0);
+		return {
+			rows: [...headerRows, ...tail.rows],
+			owners: [...Array.from(headerRows, () => undefined), ...tail.owners],
 		};
 	}
 

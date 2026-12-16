@@ -1602,28 +1602,27 @@ export class TranscriptContainer extends Container {
 	}
 
 	/**
-	 * Start a replay of the committed ledger that renders its end first, so a
-	 * presentation change can repaint the screen before the rest of history is
-	 * rendered. `tail` covers whole blocks from the end and holds at least
-	 * `tailRows` rows unless the ledger is shorter; `next` then renders the rows
-	 * above it top-down. Supersedes a pending atomic replay. Undefined while a
-	 * batch is offered and unacknowledged. Callers must stop using the cursor
-	 * once the transcript is rebuilt or a committed block is removed.
+	 * The end of the committed ledger exactly as a complete replay would present
+	 * it now: whole blocks from the end covering at least `tailRows` rows (fewer
+	 * only when the ledger is shorter), then the active append-only head's
+	 * emitted prefix. An offered, unacknowledged batch is not part of it. Costs
+	 * about `tailRows` rows of rendering and changes no retirement state.
 	 */
-	beginProgressiveReplay(width: number, tailRows: number): TranscriptReplayCursor | undefined {
+	ledgerTail(width: number, tailRows: number): TranscriptReplayCursor["tail"] {
 		this.#syncEntries();
-		this.#settleFinalized();
-		if (this.#offered !== undefined) return undefined;
-		this.#replayPending = false;
-		this.#replayRequested = false;
+		const { rows, owners } = this.#ledgerTail(width, tailRows);
+		return { rows, owners };
+	}
+
+	#ledgerTail(width: number, tailRows: number): OwnedRows & { split: number } {
 		const frontier = this.#frontier;
-		const tail: OwnedRows = { rows: [], owners: [] };
-		this.#appendEmittedHead(tail, width);
+		const head: OwnedRows = { rows: [], owners: [] };
+		this.#appendEmittedHead(head, width);
 		// Separators only add rows, so whole block heights bound the tail from below.
 		// The tail keeps at least one visible committed block: the ledger's
 		// trailing separator depends on the last one.
 		let split = frontier;
-		let rows = tail.rows.length;
+		let rows = head.rows.length;
 		let visible = false;
 		while (split > 0 && (rows < tailRows || !visible)) {
 			split--;
@@ -1634,14 +1633,33 @@ export class TranscriptContainer extends Container {
 			visible ||= block > 0;
 		}
 		const blocks = this.#renderRange(split, frontier, width, true);
-		blocks.rows.push(...tail.rows);
-		blocks.owners.push(...tail.owners);
+		blocks.rows.push(...head.rows);
+		blocks.owners.push(...head.owners);
+		return { rows: blocks.rows, owners: blocks.owners, split };
+	}
+
+	/**
+	 * Start a replay of the committed ledger that renders its end first, so a
+	 * presentation change can repaint the screen before the rest of history is
+	 * rendered. `tail` is {@link ledgerTail}; `next` then renders the rows
+	 * above it top-down. Supersedes a pending atomic replay. Undefined while a
+	 * batch is offered and unacknowledged. Callers must stop using the cursor
+	 * once the transcript is rebuilt or a committed block is removed.
+	 */
+	beginProgressiveReplay(width: number, tailRows: number): TranscriptReplayCursor | undefined {
+		this.#syncEntries();
+		this.#settleFinalized();
+		if (this.#offered !== undefined) return undefined;
+		this.#replayPending = false;
+		this.#replayRequested = false;
+		const blocks = this.#ledgerTail(width, tailRows);
+		const split = blocks.split;
 		// The separator above the tail's first block closes the last piece.
 		const tailFirst = blocks.owners.find(owner => owner !== undefined);
 		let position = 0;
 		let previous: Component | undefined;
 		return {
-			tail: blocks,
+			tail: { rows: blocks.rows, owners: blocks.owners },
 			next: budgetMs => {
 				const piece = this.#renderRange(position, split, width, false, budgetMs, previous);
 				position = piece.end;

@@ -236,51 +236,136 @@ describe("composer inline shrink (#11007)", () => {
 		h.composer.stop();
 	});
 
-	for (const mode of ["rebuild", "preserve"] as const) {
-		it(`after a multiplexer height grow, ${mode === "rebuild" ? "realigns once and fills the gap" : "never erases the shell's scrollback"} (${mode})`, async () => {
-			const previousTmux = Bun.env.TMUX;
-			const previousSync = Bun.env.PI_TUI_SYNC_OUTPUT;
-			Bun.env.TMUX = "/tmp/tmux-1000/default,1,0";
-			// The realigning replay writes scrollback in synchronized pieces.
-			Bun.env.PI_TUI_SYNC_OUTPUT = "1";
-			try {
-				const terminal = new VirtualTerminal(COLUMNS, ROWS - 10);
-				// Shell output from before omp started, already scrolled into history.
-				terminal.write(`SHELL SENTINEL\r\n${"\r\n".repeat(ROWS)}`);
-				const h = makeHarness(COLUMNS, ROWS - 10, TRANSCRIPT_ROWS, terminal);
-				h.composer.ui.setResizeScrollback(mode);
-				await h.scheduler.settle(h.terminal);
-				// A height-only grow under tmux keeps scrollback but forgets its record of it.
-				h.terminal.resize(COLUMNS, ROWS);
-				await h.scheduler.advance(h.terminal, 1000);
-				h.widget.retireDisplacedTranscript = true;
-				h.widget.rows = 24;
-				h.composer.ui.requestRender();
-				await h.scheduler.settle(h.terminal);
-				h.widget.rows = 0;
-				h.widget.retireDisplacedTranscript = false;
-				h.composer.ui.requestRender();
-				await h.scheduler.settle(h.terminal, 2000);
-				const sentinel = () => h.terminal.getScrollBuffer().some(row => row.includes("SHELL SENTINEL"));
-				if (mode === "rebuild") {
+	// A height-only grow under tmux keeps scrollback but forgets its record of
+	// how the screen lines up with it; without synchronized output a direct
+	// terminal's grow does the same. The gap left by a closing ask panel fills
+	// from the transcript under every resize policy, without a replay that
+	// would erase the shell's scrollback.
+	for (const mux of ["tmux", "direct"] as const) {
+		for (const mode of ["rebuild", "preserve", "append"] as const) {
+			it(`after a ${mux} height grow, fills the gap from the transcript and keeps the shell's scrollback (${mode})`, async () => {
+				const previousTmux = Bun.env.TMUX;
+				const previousSync = Bun.env.PI_TUI_SYNC_OUTPUT;
+				if (mux === "tmux") Bun.env.TMUX = "/tmp/tmux-1000/default,1,0";
+				Bun.env.PI_TUI_SYNC_OUTPUT = mux === "tmux" ? "1" : "0";
+				try {
+					const terminal = new VirtualTerminal(COLUMNS, ROWS - 10);
+					// Shell output from before omp started, already scrolled into history.
+					terminal.write(`SHELL SENTINEL\r\n${"\r\n".repeat(ROWS)}`);
+					const h = makeHarness(COLUMNS, ROWS - 10, TRANSCRIPT_ROWS, terminal);
+					h.composer.ui.setResizeScrollback(mode);
+					await h.scheduler.settle(h.terminal);
+					h.terminal.resize(COLUMNS, ROWS);
+					await h.scheduler.advance(h.terminal, 1000);
+					h.widget.retireDisplacedTranscript = true;
+					h.widget.rows = 24;
+					h.composer.ui.requestRender();
+					await h.scheduler.settle(h.terminal);
+					h.widget.rows = 0;
+					h.widget.retireDisplacedTranscript = false;
+					h.composer.ui.requestRender();
+					await h.scheduler.settle(h.terminal, 2000);
 					expectHistoryAbovePinnedEditor(h);
+					expect(h.terminal.getScrollBuffer().some(row => row.includes("SHELL SENTINEL"))).toBe(true);
+					const stored = storedRows(h);
+					expect(stored).toEqual(Array.from({ length: stored.length }, (_, i) => i));
 					// An ordinary repaint afterwards keeps it filled.
 					h.composer.ui.requestRender();
 					await h.scheduler.settle(h.terminal);
 					expectHistoryAbovePinnedEditor(h);
-				} else {
-					expect(sentinel()).toBe(true);
-					expect(h.terminal.getViewport().findIndex(row => row.includes("EDITOR"))).toBe(ROWS - 1);
+					// Later output deletes the screen's copies instead of storing them twice.
+					h.hud.rows = ROWS;
+					h.composer.ui.requestRender();
+					await h.scheduler.settle(h.terminal);
+					const after = storedRows(h);
+					expect(after).toEqual(Array.from({ length: after.length }, (_, i) => i));
+					h.composer.stop();
+				} finally {
+					if (previousTmux === undefined) delete Bun.env.TMUX;
+					else Bun.env.TMUX = previousTmux;
+					if (previousSync === undefined) delete Bun.env.PI_TUI_SYNC_OUTPUT;
+					else Bun.env.PI_TUI_SYNC_OUTPUT = previousSync;
 				}
-				h.composer.stop();
-			} finally {
-				if (previousTmux === undefined) delete Bun.env.TMUX;
-				else Bun.env.TMUX = previousTmux;
-				if (previousSync === undefined) delete Bun.env.PI_TUI_SYNC_OUTPUT;
-				else Bun.env.PI_TUI_SYNC_OUTPUT = previousSync;
-			}
+			});
+		}
+	}
+
+	// The screen is a function of the transcript, the display state and the
+	// geometry: resizing away and back lands on the same screen, with history
+	// stored once.
+	for (const [label, other] of [
+		["height", [COLUMNS, ROWS - 12]],
+		["width and height", [COLUMNS - 20, ROWS - 12]],
+	] as const) {
+		it(`returns to the same screen after a ${label} resize away and back`, async () => {
+			const h = makeHarness();
+			await h.scheduler.settle(h.terminal);
+			h.widget.retireDisplacedTranscript = true;
+			h.widget.rows = 24;
+			h.composer.ui.requestRender();
+			await h.scheduler.settle(h.terminal);
+			h.widget.rows = 0;
+			h.widget.retireDisplacedTranscript = false;
+			h.composer.ui.requestRender();
+			await h.scheduler.settle(h.terminal);
+			const before = screenRows(h);
+			expectHistoryAbovePinnedEditor(h);
+			h.terminal.resize(other[0], other[1]);
+			await h.scheduler.advance(h.terminal, 1000);
+			await h.scheduler.settle(h.terminal);
+			h.terminal.resize(COLUMNS, ROWS);
+			await h.scheduler.advance(h.terminal, 1000);
+			await h.scheduler.settle(h.terminal);
+			expect(screenRows(h)).toEqual(before);
+			const stored = storedRows(h);
+			expect(stored).toEqual(Array.from({ length: stored.length }, (_, i) => i));
+			h.composer.stop();
 		});
 	}
+
+	// Direct Kitty, default policy: a resize while an ask panel is open rebuilds
+	// the whole ledger onto the screen, and the panel re-pins the input with
+	// padding taller than the history left to show. The padding must give way
+	// to the history already on screen, never paint a blank band over it.
+	it("never paints pin padding over history when a replay shows the whole ledger while an ask panel is open", async () => {
+		const transcriptRows = 12;
+		const h = makeHarness(COLUMNS, 30, transcriptRows);
+		await h.scheduler.settle(h.terminal);
+		h.widget.retireDisplacedTranscript = true;
+		h.widget.rows = 24;
+		h.composer.ui.requestRender();
+		await h.scheduler.settle(h.terminal);
+		// Taller again; direct Kitty rebuilds on a height grow, which resetDisplay stands in for.
+		h.terminal.resize(COLUMNS, 60);
+		await h.scheduler.advance(h.terminal, 1000);
+		// Every row is reachable; scrollback stores each once (the screen may
+		// show copies of its last rows).
+		const reachable = (): number[] => {
+			const stored = storedRows(h);
+			expect(stored).toEqual(Array.from({ length: stored.length }, (_, i) => i));
+			return [...new Set([...stored, ...transcriptIndices(screenRows(h))])].sort((a, b) => a - b);
+		};
+		const noBand = (): void => {
+			const screen = screenRows(h);
+			// History in scrollback means the screen's top row continues it.
+			const first = storedRows(h).length > 0 ? 0 : screen.findIndex(row => row !== "");
+			const last = screen.findLastIndex(row => row !== "");
+			for (let row = first + 1; row <= last; row++) expect(screen[row - 1] === "" && screen[row] === "").toBe(false);
+		};
+		h.composer.ui.resetDisplay();
+		await h.scheduler.settle(h.terminal);
+		h.composer.ui.requestRender();
+		await h.scheduler.settle(h.terminal);
+		noBand();
+		expect(reachable()).toEqual(Array.from({ length: transcriptRows }, (_, i) => i));
+		h.widget.rows = 0;
+		h.widget.retireDisplacedTranscript = false;
+		h.composer.ui.requestRender();
+		await h.scheduler.settle(h.terminal);
+		noBand();
+		expect(reachable()).toEqual(Array.from({ length: transcriptRows }, (_, i) => i));
+		h.composer.stop();
+	});
 
 	it("retires transcript rows contiguously with no duplication or gaps across the grow/shrink cycle", async () => {
 		const h = makeHarness();

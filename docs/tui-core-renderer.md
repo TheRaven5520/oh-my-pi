@@ -145,21 +145,31 @@ an inline-image purge), a Kitty direct image placement near the screen, or a
 ledger that fits on one screen falls back to the destructive replay in the
 same frame.
 
-Once history has scrolled off the top, the input stays on the bottom row: a
-live region that gets shorter (turn chrome such as the agent list or todo
-panel going away, a running block finishing short) or a provider's pin
-padding (`TerminalFramePlan.fillTop`; the composer pins the input after rows
-retired while an ask panel was open) never leaves a band of blank rows. The
-rows the screen's history and this frame's append don't cover are inserted at
-the top (IL) as copies of scrollback's last rows and tracked as mirror rows.
-This needs the last frame's geometry, an aligned ledger, no browsing or owed
-backfill, and enough recorded history rows. When a resize lost the record of
-scrollback (`#ledgerAligned` false, e.g. after a height-only grow under tmux),
-the first frame with a gap requests one progressive replay for that geometry
-(`#realignEpoch`, synchronized output and the `rebuild` resize policy only,
-since the replay's first piece erases native scrollback); it realigns the
-ledger, after which gaps fill as above. Under `preserve` and `append` the gap
-stays until the ledger realigns some other way.
+Once history has scrolled off the top, the screen is the last rows of
+(committed history ++ the frame's append ++ viewport), with the input on the
+bottom row: a live region that gets shorter (turn chrome such as the agent
+list or todo panel going away, an ask panel closing, a running block finishing
+short) or a provider's pin padding (`TerminalFramePlan.fillTop`; the composer
+pins the input after rows retired while an ask panel was open) never leaves a
+band of blank rows. The rows above the viewport come from the provider's own
+rendering of its ledger end (`TerminalFrameProvider.historyTail(width, rows)`;
+the composer renders the transcript's last committed blocks bottom-up, about
+one screen, exactly as a replay would present them), not from a record of what
+was written, so the fill does not depend on knowing how the screen lines up
+with scrollback: it holds after any resize and under every resize policy,
+without a replay that would erase scrollback. Rows the screen's history and
+this frame's append don't cover are inserted at the top (IL) and tracked as
+mirror rows (copies of scrollback's last rows); rows already on screen are
+rewritten only where their recorded text differs from the ledger's. A frame
+that changes geometry, or runs while a progressive replay still owes
+scrollback, renders again once settled and fills then. Pin padding never
+paints over history: when the ledger can't cover it (the whole ledger is on
+screen already, e.g. after a rebuild while an ask panel is open), the viewport
+sits directly below history instead. Providers without `historyTail` fall back
+to the rows the TUI recorded writing, which only an aligned ledger can use.
+Under `preserve` and `append`, a terminal that pushes screen rows into
+scrollback on a height shrink pushes mirror rows with them, as it does live
+rows; `rebuild` replaces that scrollback.
 
 A transcript-wide presentation change (Ctrl+O, the thinking toggle, leaving
 wheel browsing after one of them) uses `refreshHistoryProgressive()`, because
