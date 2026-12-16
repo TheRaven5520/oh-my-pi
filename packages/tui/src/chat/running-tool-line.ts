@@ -5,7 +5,7 @@ import { isNativeRendering } from "../native/state";
 import type { Component, TUI } from "../tui";
 
 /**
- * Takes the Working pulse's place while a turn runs with tool activity hidden
+ * Takes the hidden-activity pulse's place while a turn runs with tool activity hidden
  * (Ctrl+O `hidden`): the running call, or between calls the run's newest
  * call, drawn exactly as the `claude` state draws its card, head row plus
  * `└─` output rows. The card's spinner and clock move on their own, so it

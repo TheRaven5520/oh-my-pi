@@ -1673,11 +1673,11 @@ export class InteractiveMode implements InteractiveModeContext {
 	}
 	/** Message the working row shows; mirrors what the loader was last given. */
 	#workingMessage = DEFAULT_WORKING_MESSAGE;
-	/** Orange Working pulse under the transcript while hidden tool activity runs; see {@link syncWorkingPulse}. */
+	/** Thinking-style pulse under the transcript while hidden tool activity runs and no card shows; see {@link syncWorkingPulse}. */
 	#workingPulse: WorkingPulseComponent | undefined;
-	/** When the run's first Working pulse appeared, so a pulse recreated after a tool line keeps its clock. */
+	/** When the run's first pulse appeared, so a pulse recreated after a tool line keeps its clock. */
 	#workingPulseStartedAt: number | undefined;
-	/** The running call's `claude` card in the Working pulse's place; see {@link syncWorkingPulse}. */
+	/** The running call's `claude` card in the pulse's place; see {@link syncWorkingPulse}. */
 	#runningToolLine: RunningToolLineComponent | undefined;
 	readonly #workingPulseContainer = new AnchoredLiveContainer();
 	/**
@@ -8510,8 +8510,8 @@ export class InteractiveMode implements InteractiveModeContext {
 	 * While a turn runs with tool activity hidden and the model is not visibly
 	 * producing thinking or reply text, show the running call as its `claude`
 	 * card; between calls (waiting for the model, a call just ended), the run's
-	 * newest card stays, as claude mode shows it last. The orange Working pulse
-	 * is left only for a run with no tool card yet. Idempotent; called after
+	 * newest card stays, as claude mode shows it last. Where no card can show,
+	 * the Thinking pulse does. Idempotent; called after
 	 * agent events and display-state changes.
 	 */
 	syncWorkingPulse(): void {
@@ -8547,7 +8547,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.#runningToolLine?.dispose();
 		const hadToolLine = this.#runningToolLine !== undefined;
 		this.#runningToolLine = undefined;
-		const label = call ? this.viewSession.getToolByName(call.name)?.label || call.name || "Working" : "Working";
+		const label = call ? this.viewSession.getToolByName(call.name)?.label || call.name || "Thinking" : "Thinking";
 		if (this.#workingPulse && show) {
 			this.#workingPulse.setLabel(label);
 			return;

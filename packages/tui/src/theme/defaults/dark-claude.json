@@ -35,7 +35,6 @@
 		"dim": "faint",
 		"text": "",
 		"thinkingText": "inactive",
-		"workingText": "claude",
 		"selectedBg": "selection",
 		"userMessageBg": "userBubble",
 		"userMessageText": "",

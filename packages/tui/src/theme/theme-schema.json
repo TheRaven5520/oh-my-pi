@@ -33,7 +33,7 @@
 		},
 		"colors": {
 			"type": "object",
-			"description": "Theme color definitions (all required except thinkingMax, toolExpandedBg, mdTableHeader, mdBold and workingText)",
+			"description": "Theme color definitions (all required except thinkingMax, toolExpandedBg, mdTableHeader and mdBold)",
 			"required": [
 				"accent",
 				"border",
@@ -146,10 +146,6 @@
 				"thinkingText": {
 					"$ref": "#/$defs/colorValue",
 					"description": "Thinking text color"
-				},
-				"workingText": {
-					"$ref": "#/$defs/colorValue",
-					"description": "Working pulse color while tools run with tool activity hidden (optional; falls back to the Claude orange #d77757)"
 				},
 				"selectedBg": {
 					"$ref": "#/$defs/colorValue",

@@ -196,7 +196,7 @@ export class EventController {
 	/**
 	 * The run's newest tool card: the timeline card that sits lowest in the
 	 * transcript, the one claude mode shows last. Hidden mode keeps showing it
-	 * between calls instead of a bare Working pulse. Undefined once the run
+	 * between calls instead of a bare pulse. Undefined once the run
 	 * ends (the timeline is cleared).
 	 */
 	latestToolCard(): Component | undefined {

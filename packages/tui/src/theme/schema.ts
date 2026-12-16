@@ -12,13 +12,12 @@ export interface ThemeJson {
 	vars?: Record<string, ColorValue>;
 	colors: Omit<
 		Record<ThemeColor | ThemeBg, ColorValue>,
-		"thinkingMax" | "toolExpandedBg" | "mdTableHeader" | "mdBold" | "workingText"
+		"thinkingMax" | "toolExpandedBg" | "mdTableHeader" | "mdBold"
 	> & {
 		thinkingMax?: ColorValue;
 		toolExpandedBg?: ColorValue;
 		mdTableHeader?: ColorValue;
 		mdBold?: ColorValue;
-		workingText?: ColorValue;
 	};
 	export?: {
 		pageBg?: ColorValue;
@@ -62,7 +61,6 @@ export type ThemeColor =
 	| "dim"
 	| "text"
 	| "thinkingText"
-	| "workingText"
 	| "userMessageText"
 	| "customMessageText"
 	| "customMessageLabel"
@@ -128,7 +126,6 @@ const THEME_COLOR_RECORD = {
 	dim: true,
 	text: true,
 	thinkingText: true,
-	workingText: true,
 	userMessageText: true,
 	customMessageText: true,
 	customMessageLabel: true,

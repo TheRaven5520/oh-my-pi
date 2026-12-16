@@ -22,7 +22,7 @@ Custom theme files are JSON objects validated by `validateThemeJson()` in `packa
 Top-level fields:
 
 - `name` (required)
-- `colors` (required; all tokens except `thinkingMax`, `toolExpandedBg`, `mdTableHeader`, `mdBold`, and `workingText` required)
+- `colors` (required; all tokens except `thinkingMax`, `toolExpandedBg`, `mdTableHeader`, and `mdBold` required)
 - `vars` (optional; reusable color variables)
 - `export` (optional; HTML export colors)
 - `symbols` (optional)
@@ -38,11 +38,11 @@ Color values accept:
 
 ## Required and optional color tokens
 
-All tokens below are required in `colors` except `thinkingMax`, `toolExpandedBg`, `mdTableHeader`, `mdBold`, and `workingText`. `thinkingMax` falls back to `thinkingXhigh`; `toolExpandedBg` falls back to `userMessageBg`; omitted `mdTableHeader` and `mdBold` inherit the surrounding text color; omitted `workingText` is the Claude orange `#d77757`.
+All tokens below are required in `colors` except `thinkingMax`, `toolExpandedBg`, `mdTableHeader`, and `mdBold`. `thinkingMax` falls back to `thinkingXhigh`; `toolExpandedBg` falls back to `userMessageBg`; omitted `mdTableHeader` and `mdBold` inherit the surrounding text color.
 
 ### Core text and borders (11)
 
-`accent`, `border`, `borderAccent`, `borderMuted`, `success`, `error`, `warning`, `muted`, `dim`, `text`, `thinkingText`, optional `workingText` (the pulse showing `Working` or the active tool name when tool activity is hidden)
+`accent`, `border`, `borderAccent`, `borderMuted`, `success`, `error`, `warning`, `muted`, `dim`, `text`, `thinkingText`
 
 ### Background blocks (8)
 

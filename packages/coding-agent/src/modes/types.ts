@@ -632,7 +632,7 @@ export interface InteractiveModeContext {
 	cycleRoleModel(direction?: "forward" | "backward"): Promise<void>;
 	cycleToolDisplayState(): void;
 	setToolDisplayState(state: ToolDisplayState): void;
-	/** Show or remove the orange Working pulse for the current display state and run activity. */
+	/** Show or remove the hidden-activity pulse or tool card for the current display state and run activity. */
 	syncWorkingPulse(): void;
 	setToolsExpanded(expanded: boolean): void;
 	toggleThinkingBlockVisibility(): void;

@@ -183,7 +183,7 @@ const THINKING_DOTS_FRAME_MS_MAX = 230;
 
 /** Eased dwell (ms) for pulse frame `frame`: a raised cosine over the 8-frame
  *  cycle, continuous across the wrap, so the rotation breathes rather than
- *  advancing at a fixed interval. Shared by the Thinking and Working pulses. */
+ *  advancing at a fixed interval. Shared by the Thinking and hidden-activity pulses. */
 export function pulseFrameDelay(frame: number): number {
 	const phase = (1 - Math.cos((2 * Math.PI * frame) / THINKING_DOTS_FRAMES.length)) / 2;
 	return THINKING_DOTS_FRAME_MS_MIN + (THINKING_DOTS_FRAME_MS_MAX - THINKING_DOTS_FRAME_MS_MIN) * phase;
@@ -705,7 +705,7 @@ export class AssistantMessageComponent extends Container {
 	/**
 	 * Whether the model is visibly producing this block right now (thinking or
 	 * reply text). False once it is finalized or a tool call has started, which is
-	 * when the hidden-activity Working pulse takes over.
+	 * when the hidden-activity pulse or tool card takes over.
 	 */
 	isStreamingProse(): boolean {
 		return this.#displayedMessage !== undefined && this.#streamingTail(this.#displayedMessage) !== undefined;

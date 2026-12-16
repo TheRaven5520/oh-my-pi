@@ -8,13 +8,14 @@ import type { TUI } from "../tui";
 import { pulseFrameDelay, THINKING_DOTS_FRAMES } from "./assistant-message";
 
 /**
- * The orange counterpart of the hidden-thinking "Thinking" pulse: shown in the
- * same place during a turn with tool activity hidden (Ctrl+O `hidden`) while
- * no running tool card takes its place (see `RunningToolLineComponent`), so a
- * hidden turn always reads as thinking, a tool, or working. Same starburst and
- * cadence; the label is "Working", or the tool's name when its card can't be
- * shown. The dim clock keeps running across label changes. The owner disposes
- * it when the work ends, so nothing is left in the transcript.
+ * The hidden-activity pulse under the transcript during a turn with tool
+ * activity hidden (Ctrl+O `hidden`) while no tool card takes its place (see
+ * `RunningToolLineComponent`): a hidden turn always reads as thinking or a
+ * tool. It looks exactly like the hidden-thinking "Thinking" pulse (same
+ * starburst, cadence and colors); the label names a running tool whose card
+ * can't be shown, else "Thinking". The dim clock keeps running across label
+ * changes. The owner disposes it when the work ends, so nothing is left in the
+ * transcript.
  */
 export class WorkingPulseComponent extends Text {
 	#ui: TUI;
@@ -67,7 +68,7 @@ export class WorkingPulseComponent extends Text {
 					{ gap: "sm", role: "omp.working.live" },
 					[
 						node("spinner", { style: "starburst", tone: "accent", role: "omp.working.spin" }),
-						text([span(this.#label, "workingText")]),
+						text([span(this.#label, "muted")]),
 						elapsed(Date.now() - this.#startedAt),
 					],
 					"working",
@@ -80,7 +81,7 @@ export class WorkingPulseComponent extends Text {
 	#line(): string {
 		const glyph = THINKING_DOTS_FRAMES[this.#frame % THINKING_DOTS_FRAMES.length] ?? "…";
 		const took = formatDuration(Math.max(1000, Date.now() - this.#startedAt)).replace(/\.\ds$/, "s");
-		return `${theme.fg("workingText", `${glyph} ${this.#label}`)}  ${theme.fg("dim", took)}`;
+		return `${theme.fg("thinkingText", glyph)}${theme.fg("muted", ` ${this.#label}`)}  ${theme.fg("dim", took)}`;
 	}
 
 	#schedule(): void {

@@ -2,7 +2,6 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "bun:test";
 import { pulseFrameDelay, THINKING_DOTS_FRAMES } from "@oh-my-pi/pi-tui/chat/assistant-message";
 import { WorkingPulseComponent } from "@oh-my-pi/pi-tui/chat/working-pulse";
 import { initTheme, theme } from "@oh-my-pi/pi-tui/theme";
-import { loadTheme } from "@oh-my-pi/pi-tui/theme/loader";
 import type { TUI } from "@oh-my-pi/pi-tui";
 
 describe("WorkingPulseComponent", () => {
@@ -23,7 +22,7 @@ describe("WorkingPulseComponent", () => {
 			const plain = Bun.stripANSI(raw);
 			expect(plain).toMatch(/^\n[✻✼❉❊✺✹✸✶] Read {2}1s\s*$/);
 			expect(plain).not.toContain("·");
-			expect(raw).toContain(theme.fg("workingText", `${THINKING_DOTS_FRAMES[0]} Read`));
+			expect(raw).toContain(`${theme.fg("thinkingText", THINKING_DOTS_FRAMES[0])}${theme.fg("muted", " Read")}`);
 		} finally {
 			pulse.dispose();
 		}
@@ -62,17 +61,5 @@ describe("WorkingPulseComponent", () => {
 		} finally {
 			pulse.dispose();
 		}
-	});
-});
-describe("workingText theme color", () => {
-	it("defaults to the Claude orange when a theme leaves it out", async () => {
-		await initTheme();
-		expect(theme.getColorHex("workingText").toLowerCase()).toBe("#d77757");
-	});
-
-	it("is the same orange as dark-claude's accent in dark-claude", async () => {
-		const claude = await loadTheme("dark-claude");
-		expect(claude.getColorHex("workingText").toLowerCase()).toBe("#d77757");
-		expect(claude.getColorHex("workingText")).toBe(claude.getAccentColorHex());
 	});
 });
